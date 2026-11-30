@@ -228,6 +228,35 @@ inline std::shared_ptr<cover_pixels> lock_icon(unsigned size,uint32_t color) {
     return pixels;
 }
 
+// Pushpin for the pinned Media Library playlist in the overflow list, sampled
+// on the 16-unit grid so it shares edge smoothness and visual weight with lock_icon.
+inline std::shared_ptr<cover_pixels> pin_icon(unsigned size,uint32_t color) {
+    size=std::clamp(size,1U,256U);
+    constexpr double inv_sqrt2=0.7071067811865475;
+    return sampled_icon(size,size,color,[&](double sx,double sy) {
+        const double px=sx*16.0/size-8.0, py=sy*16.0/size-8.5;
+        const double u=(px-py)*inv_sqrt2, v=(px+py)*inv_sqrt2;
+        const bool cap=u>=4.8 && u<=7.0 && std::abs(v)<=3.1;
+        const bool stem=u>=0.8 && u<=5.0 && std::abs(v)<=2.15;
+        const bool collar=u>=-1.2 && u<=1.1 && std::abs(v)<=4.3;
+        const bool needle=u>=-7.6 && u<=-1.0 && std::abs(v)<=0.45+0.95*(u+7.6)/6.6;
+        return cap || stem || collar || needle;
+    });
+}
+
+// Small square indicator in the overflow playlist list when playlist filtering
+// is enabled: solid for an explicit playlist filter, hollow for a '*' default.
+// Fractional border widths (such as 1.5px at 150%) render smoothly via 4x4 sampling.
+inline std::shared_ptr<cover_pixels> filter_square_icon(bool solid,unsigned size,uint32_t color,double border=1.0) {
+    size=std::clamp(size,2U,64U);
+    const double s=size, b=std::clamp(border,.5,std::max(1.0,(s-2.0)/2.0));
+    return sampled_icon(size,size,color,[&](double x,double y) {
+        if(x<0 || x>=s || y<0 || y>=s) return false;
+        if(solid) return true;
+        return x<b || x>=s-b || y<b || y>=s-b;
+    });
+}
+
 // Matching plus and concentric-circle icons for the manager's action buttons,
 // at the shared weight and centered at size/2 at every size. Explicit geometry
 // gives them the same visual size regardless of the tab font: the + arms and
@@ -486,6 +515,44 @@ inline std::shared_ptr<cover_pixels> playlist_type_icon(playlist_icon kind,unsig
     case playlist_icon::playlist: break;
     }
     return material_icon("M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z",size,color);
+}
+
+// Compact prohibited drag cursor: a dark circle-with-slash ringed by a thin
+// white outline so it stays legible on both dark and light panels without
+// Windows' oversized system IDC_NO halo.
+inline std::shared_ptr<cover_pixels> prohibited_cursor_pixels(unsigned size) {
+    size=std::clamp(size,8U,128U);
+    const double s=size, center=0.5*s;
+    const double halo=std::clamp(s/16.0,1.0,2.0);
+    const double stroke=std::max(1.5,s*0.13), half=0.5*stroke;
+    const double r_mid=0.5*s-halo-0.5-half;
+    const double diag=r_mid/std::sqrt(2.0);
+    const icon_point a{center-diag,center-diag}, b{center+diag,center+diag};
+    auto seg_dist=[](double x,double y,icon_point p,icon_point q) {
+        const double dx=q.x-p.x, dy=q.y-p.y, len=dx*dx+dy*dy;
+        const double t=len>0?std::clamp(((x-p.x)*dx+(y-p.y)*dy)/len,0.0,1.0):0.0;
+        return std::hypot(x-p.x-t*dx,y-p.y-t*dy);
+    };
+    auto pixels=std::make_shared<cover_pixels>();
+    pixels->width=pixels->height=size;
+    pixels->bgra.resize(size_t(size)*size*4);
+    for(unsigned py=0;py<size;++py) for(unsigned px=0;px<size;++px) {
+        unsigned r=0, g=0, bl=0, a_sum=0;
+        for(unsigned sy=0;sy<4;++sy) for(unsigned sx=0;sx<4;++sx) {
+            const double x=px+(sx+.5)/4, y=py+(sy+.5)/4;
+            const double d_ring=std::abs(std::hypot(x-center,y-center)-r_mid)-half;
+            const double d_slash=seg_dist(x,y,a,b)-half;
+            const double d=std::min(d_ring,d_slash);
+            if(d<=0.0) { r+=28; g+=28; bl+=28; a_sum+=255; }
+            else if(d<=halo) { r+=255; g+=255; bl+=255; a_sum+=255; }
+        }
+        const size_t i=(size_t(py)*size+px)*4;
+        pixels->bgra[i]=static_cast<unsigned char>(bl/16);
+        pixels->bgra[i+1]=static_cast<unsigned char>(g/16);
+        pixels->bgra[i+2]=static_cast<unsigned char>(r/16);
+        pixels->bgra[i+3]=static_cast<unsigned char>(a_sum/16);
+    }
+    return pixels;
 }
 
 }

@@ -1,7 +1,10 @@
 #pragma once
+#include "icon_shapes.h"
 #include <windows.h>
 #include <ole2.h>
 #include <wrl/client.h>
+#include <algorithm>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -78,6 +81,11 @@ public:
     // follows it (the dragged track count).
     std::function<void()> moved;
     explicit track_drop_source(std::shared_ptr<bool> alive):alive_(std::move(alive)) {}
+    virtual ~track_drop_source() {
+#ifdef _WIN32
+        if(prohibited_cursor_) DestroyCursor(prohibited_cursor_);
+#endif
+    }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void** out) override {
         if(!out) return E_POINTER;
         *out=nullptr;
@@ -90,10 +98,61 @@ public:
         if(escape || !*alive_ || (keys&MK_RBUTTON)) return DRAGDROP_S_CANCEL;
         return keys&MK_LBUTTON?S_OK:DRAGDROP_S_DROP;
     }
+    bool prohibited() const noexcept { return prohibited_; }
     HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD effect) override {
+        prohibited_=(effect==DROPEFFECT_NONE);
         try { if(*alive_ && moved) moved(); } catch(...) {}
-        if(effect==DROPEFFECT_NONE) { SetCursor(LoadCursor(nullptr,IDC_NO)); return S_OK; }
+        if(effect==DROPEFFECT_NONE) {
+#ifdef _WIN32
+            if(!prohibited_cursor_) prohibited_cursor_=create_prohibited_cursor();
+            SetCursor(prohibited_cursor_?prohibited_cursor_:LoadCursor(nullptr,IDC_NO));
+#else
+            SetCursor(LoadCursor(nullptr,IDC_NO));
+#endif
+            return S_OK;
+        }
         return DRAGDROP_S_USEDEFAULTCURSORS;
     }
+private:
+    bool prohibited_=false;
+#ifdef _WIN32
+    mutable HCURSOR prohibited_cursor_=nullptr;
+    static HCURSOR create_prohibited_cursor() noexcept {
+        HDC screen=GetDC(nullptr);
+        const int dpi=screen?GetDeviceCaps(screen,LOGPIXELSY):96;
+        if(screen) ReleaseDC(nullptr,screen);
+        const int size=std::clamp(MulDiv(16,dpi,96),16,64);
+        const auto pixels=prohibited_cursor_pixels(unsigned(size));
+        BITMAPV5HEADER bi{};
+        bi.bV5Size=sizeof(bi);
+        bi.bV5Width=size;
+        bi.bV5Height=-size;
+        bi.bV5Planes=1;
+        bi.bV5BitCount=32;
+        bi.bV5Compression=BI_BITFIELDS;
+        bi.bV5RedMask=0x00FF0000;
+        bi.bV5GreenMask=0x0000FF00;
+        bi.bV5BlueMask=0x000000FF;
+        bi.bV5AlphaMask=0xFF000000;
+        void* bits=nullptr;
+        HBITMAP color=CreateDIBSection(nullptr,reinterpret_cast<BITMAPINFO*>(&bi),DIB_RGB_COLORS,&bits,nullptr,0);
+        if(!color || !bits) { if(color) DeleteObject(color); return nullptr; }
+        std::memcpy(bits,pixels->bgra.data(),pixels->bgra.size());
+        const size_t mask_bytes=size_t((size+15)/16)*2*size_t(size);
+        std::vector<unsigned char> zeros(mask_bytes,0);
+        HBITMAP mask=CreateBitmap(size,size,1,1,zeros.data());
+        if(!mask) { DeleteObject(color); return nullptr; }
+        ICONINFO info{};
+        info.fIcon=FALSE;
+        info.xHotspot=DWORD(size/2);
+        info.yHotspot=DWORD(size/2);
+        info.hbmMask=mask;
+        info.hbmColor=color;
+        HCURSOR cursor=CreateIconIndirect(&info);
+        DeleteObject(mask);
+        DeleteObject(color);
+        return cursor;
+    }
+#endif
 };
 }

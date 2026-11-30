@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -71,7 +72,9 @@ inline std::wstring queue_position_text(const std::vector<size_t>& positions) {
 struct core_settings {
     bool enqueue_on_double_click = false;
     bool alternating = true, group_parity = false, extra_line = false, derived_extra_color = true;
-    bool tooltips = false, selected_tooltips = true;
+    bool tooltips = false, selected_tooltips = true, truncated_tooltips = false;
+    bool show_column_lock_indicator = true;
+    unsigned column_lock_indicator_style = 0; // 0: horizontal dot (·), 1: upper-right asterisk (*).
     bool hide_tab_close = true; // Keep the playing-playlist speaker visible.
     bool tab_highlight_text = false, tab_underline = true, tab_separators = true;
     bool tab_color_emoji = true;
@@ -106,4 +109,24 @@ struct view_position {
     uint32_t tab = 0;                     // The leftmost visible tab.
     int32_t tab_offset = 0;               // The strip's left edge from that tab's, in 96-DPI pixels at 100% zoom.
 };
+struct column_pair_fit { int left_width, right_width; };
+inline column_pair_fit fit_column_pair_widths(int left_width, int right_width, int left_min, int right_min, int desired_left) {
+    const int min_left = std::min(left_min, left_width);
+    const int min_right = std::min(right_min, right_width);
+    const int max_left = left_width + right_width - min_right;
+    const int new_left = std::clamp(desired_left, min_left, max_left);
+    return {new_left, left_width + right_width - new_left};
+}
+// Given display-ordered lock flags and the display index `divider_pos` of a
+// column whose right separator is dragged or double-clicked, return the display
+// index of the nearest unlocked column to its right ("force transmission" across
+// locked columns in between), or -1 if resizing is blocked.
+inline int find_resize_partner(const std::vector<bool>& locked_in_display_order, int divider_pos) {
+    if (divider_pos < 0 || size_t(divider_pos + 1) >= locked_in_display_order.size()) return -1;
+    if (locked_in_display_order[size_t(divider_pos)]) return -1;
+    for (size_t k = size_t(divider_pos + 1); k < locked_in_display_order.size(); ++k) {
+        if (!locked_in_display_order[k]) return static_cast<int>(k);
+    }
+    return -1;
+}
 }

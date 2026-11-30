@@ -36,17 +36,20 @@ constexpr UINT suspend_input_message = WM_APP + 204;
 constexpr UINT invalidate_rows_message = WM_APP + 206;
 constexpr UINT resize_column_pair_message = WM_APP + 218;
 constexpr UINT get_anchor_message = WM_APP + 219, set_anchor_message = WM_APP + 220, center_row_message = WM_APP + 221;
+constexpr UINT measure_column_message = WM_APP + 222;
 struct column_pair_widths { int left,right,left_width,right_width; };
 
 class viewport {
     HWND window_ = nullptr, header_ = nullptr, tooltip_ = nullptr;
-    int hover_row_ = -1, playing_row_ = -1, playing_group_ = -1;
+    int hover_row_ = -1, hover_special_col_ = -1, hover_special_value_ = 0, playing_row_ = -1, playing_group_ = -1;
+    POINT hover_pt_{-1,-1};
     bool paused_ = false, play_phase_ = false, play_timer_running_ = false;
     ULONGLONG play_started_ = 0;
     std::wstring tooltip_text_;
-    bool tooltip_visible_=false;
-    RECT tooltip_bounds_{};
-    int tooltip_title_height_=0;
+    bool tooltip_visible_=false, tooltip_compact_=false;
+    RECT tooltip_bounds_{}, tooltip_anchor_{};
+    HFONT tooltip_font_=nullptr;
+    int tooltip_title_height_=0, tooltip_align_=HDF_LEFT;
     static constexpr UINT tooltip_text_flags=DT_WORDBREAK|DT_NOPREFIX|DT_EXPANDTABS;
     HFONT extra_font_ = nullptr, queue_font_ = nullptr;
     std::array<HFONT,6> group_fonts_{}; // One per header field (see group_font_styles).
@@ -229,9 +232,34 @@ class viewport {
         return 299*GetRValue(background)+587*GetGValue(background)+114*GetBValue(background)>=128000 ? RGB(0,0,0) : RGB(255,255,255);
     }
     void hide_tooltip() {
-        hover_row_=-1; tooltip_visible_=false;
+        hover_row_=-1; tooltip_visible_=false; tooltip_compact_=false;
         if(tooltip_) ShowWindow(tooltip_,SW_HIDE);
-        tooltip_bounds_={};
+        tooltip_bounds_={}; tooltip_anchor_={}; tooltip_font_=nullptr;
+    }
+    void clear_special_hover() {
+        if(hover_special_col_<0 && hover_special_value_==0) return;
+        const int old_row=hover_row_;
+        hover_special_col_=-1; hover_special_value_=0;
+        if(old_row>=0 && old_row<count()) invalidate_row(old_row);
+    }
+    void update_special_hover(POINT pt,int prev_row,int row) {
+        int next_col=-1, next_val=0;
+        if(row>=0 && row<count() && edit_row_<0 && !suspended_ && !mouse_down_ && !touching_ && !scroll_.moving()) {
+            const auto columns=geometry(); const auto& values=cells(row);
+            for(size_t col=0;col<columns.size() && col<values.size();++col) {
+                const auto& g=columns[col]; const auto& cell=values[col];
+                if(pt.x<g.rect.left || pt.x>=g.rect.right || cell.special==special_column::none) continue;
+                const int val=icon_geometry(g,cell.special).hit(pt.x);
+                if(val>0) { next_col=int(col); next_val=val; }
+                break;
+            }
+        }
+        const bool had_prev=hover_special_col_>=0 && prev_row>=0 && prev_row<count();
+        const bool changed=(hover_special_col_!=next_col) || (hover_special_value_!=next_val) || (next_col>=0 && prev_row!=row);
+        if(!changed) return;
+        hover_special_col_=next_col; hover_special_value_=next_val;
+        if(had_prev) invalidate_row(prev_row);
+        if(next_col>=0 && row>=0 && row<count() && (!had_prev || row!=prev_row)) invalidate_row(row);
     }
     const wchar_t* tooltip_title() const { return style_.selected_tooltips?L"Selected track":L"Track"; }
     int tooltip_padding() const { return std::max(4,style_.padding); }
@@ -245,11 +273,17 @@ class viewport {
         const int saved=SaveDC(dc), pad=tooltip_padding();
         SetDCBrushColor(dc,style_.row); FillRect(dc,&bounds,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
         SetDCBrushColor(dc,style_.secondary); FrameRect(dc,&bounds,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-        SetBkMode(dc,TRANSPARENT); SetTextColor(dc,style_.text); SelectObject(dc,font_);
-        RECT title{pad,pad,bounds.right-pad,pad+tooltip_title_height_};
-        DrawTextW(dc,tooltip_title(),-1,&title,DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
-        RECT text{pad,title.bottom+pad,bounds.right-pad,bounds.bottom-pad};
-        DrawTextW(dc,tooltip_text_.c_str(),int(tooltip_text_.size()),&text,tooltip_text_flags);
+        SetBkMode(dc,TRANSPARENT); SetTextColor(dc,style_.text); SelectObject(dc,tooltip_font_?tooltip_font_:font_);
+        if(tooltip_compact_) {
+            const int pad_y=std::max(2,pad/2);
+            RECT text{pad,pad_y,bounds.right-pad,bounds.bottom-pad_y};
+            DrawTextW(dc,tooltip_text_.c_str(),int(tooltip_text_.size()),&text,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+        } else {
+            RECT title{pad,pad,bounds.right-pad,pad+tooltip_title_height_};
+            DrawTextW(dc,tooltip_title(),-1,&title,DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
+            RECT text{pad,title.bottom+pad,bounds.right-pad,bounds.bottom-pad};
+            DrawTextW(dc,tooltip_text_.c_str(),int(tooltip_text_.size()),&text,tooltip_text_flags);
+        }
         RestoreDC(dc,saved);
         if(dc==memory) { BitBlt(paint,0,0,bounds.right,bounds.bottom,memory,0,0,SRCCOPY); SelectObject(memory,old_bitmap); }
         if(bitmap) DeleteObject(bitmap);
@@ -269,6 +303,86 @@ class viewport {
         }
         return DefWindowProcW(wnd,msg,wp,lp);
     }
+    bool hit_truncated_text(POINT pt,std::wstring& out_text,RECT& out_anchor,HFONT& out_font,int& out_align) {
+        const auto bounds=body();
+        if(!PtInRect(&bounds,pt)) return false;
+        ensure_text_formats();
+        HDC dc=GetDC(window_);
+        auto measure=[&](IDWriteTextFormat* fmt,HFONT gdi_font,const std::wstring& s) {
+            const int dw=fmt?measure_dwrite_width(fmt,s):0;
+            const int gw=measure_gdi_width(dc,gdi_font?gdi_font:font_,s);
+            return dw>0?dw:gw;
+        };
+        const int row=hit(pt);
+        if(row>=0 && row<count()) {
+            const auto columns=geometry(); const auto& values=cells(row);
+            const auto rect=row_rect(row);
+            const auto lines=text_lines(dc);
+            const size_t visual=slot(row);
+            int group_index=-1;
+            const auto found=std::upper_bound(group_layout_.group_ends.begin(),group_layout_.group_ends.end(),visual);
+            if(found!=group_layout_.group_ends.end()) {
+                const size_t gi=size_t(found-group_layout_.group_ends.begin());
+                if(gi<groups_.size() && gi<group_layout_.group_slots.size() && visual>=group_layout_.group_slots[gi]) group_index=int(gi);
+            }
+            for(size_t col=0;col<columns.size() && col<values.size();++col) {
+                const auto& g=columns[col]; const auto& cell=values[col];
+                if(pt.x<g.rect.left || pt.x>=g.rect.right) continue;
+                if(cell.state || cell.cover || cell.special!=special_column::none) break;
+                if(group_index>=0 && !groups_[group_index].artwork_in_header &&
+                   ((groups_[group_index].cover && groups_[group_index].cover_column==int(col)) ||
+                    (groups_[group_index].artist_art && groups_[group_index].artist_column==int(col)))) break;
+                const int avail=g.rect.right-g.rect.left-2*style_.padding;
+                if(avail<=0) break;
+                const bool use_secondary=style_.extra_line && !cell.secondary.empty() &&
+                    float(pt.y-rect.top)>=lines.top2;
+                const auto stripped=parse_colors(use_secondary?cell.secondary:cell.text).text;
+                if(stripped.empty()) break;
+                HFONT f=use_secondary && extra_font_?extra_font_:font_;
+                IDWriteTextFormat* fmt=use_secondary && extra_text_format_?extra_text_format_.Get():text_format_.Get();
+                if(measure(fmt,f,stripped)>avail) {
+                    out_text=stripped; out_font=f; out_align=g.align;
+                    const LONG top=use_secondary?rect.top+LONG(std::floor(lines.top2)):(style_.extra_line?rect.top+LONG(std::floor(lines.top1)):rect.top);
+                    const LONG bottom=use_secondary?top+LONG(std::lround(lines.height2)):(style_.extra_line?top+LONG(std::lround(lines.height1)):rect.bottom);
+                    out_anchor={g.rect.left+style_.padding,top,g.rect.right-style_.padding,bottom};
+                    if(dc) ReleaseDC(window_,dc);
+                    return true;
+                }
+                break;
+            }
+            if(dc) ReleaseDC(window_,dc);
+            return false;
+        }
+        const int group=group_header_hit(pt);
+        if(group>=0 && size_t(group)<groups_.size()) {
+            const auto& g=groups_[group];
+            const int h=line_height(), p=style_.padding, height=h*int(style_.group_header_rows);
+            const float y=std::floor(float(style_.header_height+group_layout_.top(group_layout_.group_slots[size_t(group)])-scroll_.displayed)+.5f);
+            const int text_lines=style_.group_header_rows>=3 && g.third_line?3:2;
+            const float text_y=y+(height-text_lines*h)/2;
+            const int artwork_width=g.artwork_in_header?height*(int(g.cover)+int(g.artist_art)):0;
+            const int left=artwork_width+p, right=bounds.right-p;
+            const int available=std::max(0,right-left), left_width=available*2/3, right_width=available-left_width;
+            const int line_idx=int(std::floor((float(pt.y)-text_y)/float(std::max(1,h))));
+            if(line_idx>=0 && line_idx<text_lines && pt.x>=left && pt.x<right) {
+                const bool is_right=pt.x>=left+left_width;
+                const int field=line_idx*2+(is_right?1:0);
+                const std::wstring fields[]={g.l1,g.r1,g.l2,g.r2,g.l3,g.r3};
+                const auto stripped=parse_colors(fields[field]).text;
+                const int field_avail=std::max(0,is_right?right_width:left_width-p);
+                HFONT f=group_fonts_[field]?group_fonts_[field]:font_;
+                IDWriteTextFormat* fmt=group_text_formats_[field]?group_text_formats_[field].Get():text_format_.Get();
+                if(!stripped.empty() && field_avail>0 && measure(fmt,f,stripped)>field_avail) {
+                    out_text=stripped; out_font=f; out_align=is_right?HDF_RIGHT:HDF_LEFT;
+                    out_anchor={is_right?left+left_width:left,LONG(text_y+line_idx*h),is_right?right:left+left_width-p,LONG(text_y+(line_idx+1)*h)};
+                    if(dc) ReleaseDC(window_,dc);
+                    return true;
+                }
+            }
+        }
+        if(dc) ReleaseDC(window_,dc);
+        return false;
+    }
     void layout_tooltip(bool initial) {
         POINT cursor{}; GetCursorPos(&cursor);
         MONITORINFO monitor{sizeof(monitor)};
@@ -276,6 +390,27 @@ class viewport {
         if(!GetMonitorInfoW(screen,&monitor)) return;
         const auto& work=monitor.rcWork;
         const int pad=tooltip_padding();
+        if(tooltip_compact_) {
+            const int pad_y=std::max(2,pad/2);
+            HDC dc=GetDC(tooltip_); auto old=SelectObject(dc,tooltip_font_?tooltip_font_:font_);
+            RECT text{0,0,0,0};
+            DrawTextW(dc,tooltip_text_.c_str(),int(tooltip_text_.size()),&text,DT_SINGLELINE|DT_NOPREFIX|DT_CALCRECT);
+            SelectObject(dc,old); ReleaseDC(tooltip_,dc);
+            const int width=std::min(int(work.right-work.left),int(text.right)+2*pad+2);
+            const int height=std::min(int(work.bottom-work.top),int(text.bottom)+2*pad_y+2);
+            RECT anchor=tooltip_anchor_; MapWindowPoints(window_,nullptr,reinterpret_cast<POINT*>(&anchor),2);
+            int target_x=anchor.left-pad;
+            if(tooltip_align_==HDF_RIGHT) target_x=anchor.right+pad-width;
+            else if(tooltip_align_==HDF_CENTER) target_x=(anchor.left+anchor.right-width)/2;
+            const int x=std::clamp(target_x,int(work.left),std::max(int(work.left),int(work.right)-width));
+            const int y=std::clamp(int((anchor.top+anchor.bottom-height)/2),int(work.top),std::max(int(work.top),int(work.bottom)-height));
+            RECT next{x,y,x+width,y+height};
+            tooltip_bounds_=next;
+            SetWindowPos(tooltip_,HWND_TOPMOST,x,y,width,height,SWP_NOACTIVATE|(initial?SWP_SHOWWINDOW:0));
+            SetWindowTextW(tooltip_,tooltip_text_.c_str());
+            InvalidateRect(tooltip_,nullptr,FALSE);
+            return;
+        }
         const int max_width=std::max(1,int(work.right-work.left)-2*pad);
         const int wrap=std::min(max_width,std::max(240,style_.padding*70));
         HDC dc=GetDC(tooltip_); auto old=SelectObject(dc,font_);
@@ -305,15 +440,30 @@ class viewport {
         InvalidateRect(tooltip_,nullptr,FALSE);
     }
     void track_hover(POINT pt) {
+        hover_pt_=pt;
+        const int prev_row=hover_row_;
         const int row=hit(pt);
-        if(row!=hover_row_) { hide_tooltip(); hover_row_=row; }
+        if(style_.truncated_tooltips) {
+            if(tooltip_visible_ && !PtInRect(&tooltip_anchor_,pt)) hide_tooltip();
+            hover_row_=row;
+        } else {
+            if(row!=hover_row_) { hide_tooltip(); hover_row_=row; }
+        }
+        update_special_hover(pt,prev_row,row);
         TRACKMOUSEEVENT track{sizeof(track),tooltip_visible_?TME_LEAVE:TME_HOVER|TME_LEAVE,window_,style_.tooltip_delay}; TrackMouseEvent(&track);
     }
     void show_tooltip() {
-        if(tooltip_visible_ || !search_.overlay.empty() || !style_.tooltips || suspended_ || mouse_down_ || touching_ || scroll_.moving() || hover_row_<0 || hover_row_>=count() || !IsWindowVisible(window_)) return;
-        viewport_tooltip_request request; request.row=hover_row_; notify(&request.hdr,viewport_tooltip_info);
-        if(request.text.empty()) return;
-        tooltip_text_=std::move(request.text);
+        if(tooltip_visible_ || !search_.overlay.empty() || (!style_.tooltips && !style_.truncated_tooltips) || suspended_ || mouse_down_ || touching_ || scroll_.moving() || !IsWindowVisible(window_)) return;
+        if(style_.truncated_tooltips) {
+            std::wstring text; RECT anchor{}; HFONT f=font_; int align=HDF_LEFT;
+            if(!hit_truncated_text(hover_pt_,text,anchor,f,align)) return;
+            tooltip_compact_=true; tooltip_text_=std::move(text); tooltip_anchor_=anchor; tooltip_font_=f; tooltip_align_=align;
+        } else {
+            if(hover_row_<0 || hover_row_>=count()) return;
+            viewport_tooltip_request request; request.row=hover_row_; notify(&request.hdr,viewport_tooltip_info);
+            if(request.text.empty()) return;
+            tooltip_compact_=false; tooltip_text_=std::move(request.text); tooltip_font_=font_; tooltip_anchor_={}; tooltip_align_=HDF_LEFT;
+        }
         if(!tooltip_) {
             // Own layout and painting: native tracking controls can reopen or
             // reposition themselves asynchronously after UPDATETIPTEXT.
@@ -337,7 +487,7 @@ class viewport {
         if(layered) SetLayeredWindowAttributes(tooltip_,0,BYTE(style_.tooltip_alpha),LWA_ALPHA);
     }
     void refresh_tooltip(int row) {
-        if(!tooltip_visible_ || !tooltip_ || (!style_.selected_tooltips && row>=0 && row!=hover_row_) || hover_row_<0 || hover_row_>=count()) return;
+        if(!tooltip_visible_ || !tooltip_ || tooltip_compact_ || (!style_.selected_tooltips && row>=0 && row!=hover_row_) || hover_row_<0 || hover_row_>=count()) return;
         viewport_tooltip_request request; request.row=hover_row_; notify(&request.hdr,viewport_tooltip_info);
         if(request.text.empty()) { hide_tooltip(); return; }
         if(request.text==tooltip_text_) return;
@@ -522,11 +672,14 @@ class viewport {
         }
     }
     void stop_timer() { KillTimer(window_, frame_timer); last_frame_ = 0; }
-    void reveal(int row) {
+    void reveal(int row,bool center=false) {
         if (row < 0 || row >= count()) return;
         const double top=group_layout_.top(slot(row)), height=page();
-        if (top < scroll_.target) scroll_.to(top);
-        else if (top+style_.row_height > scroll_.target+height) scroll_.to(top+style_.row_height-height);
+        if (top < scroll_.target || top+style_.row_height > scroll_.target+height) {
+            if (center && height > style_.row_height) scroll_.to(top-(height-style_.row_height)/2.0);
+            else if (top < scroll_.target) scroll_.to(top);
+            else scroll_.to(top+style_.row_height-height);
+        }
         animate();
     }
     // Group header lines can be shorter or taller than track rows.
@@ -685,18 +838,9 @@ class viewport {
             float(primary.tmAscent-ink_[0].above),float(primary.tmAscent+ink_[0].below),
             float(secondary.tmAscent-ink_[1].above),float(secondary.tmAscent+ink_[1].below)};
     }
-    bool resources() {
-        if (!factory_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.GetAddressOf()))) return false;
+    bool ensure_text_formats() {
         if (!text_factory_ && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
             reinterpret_cast<IUnknown**>(text_factory_.GetAddressOf())))) return false;
-        if (!target_) {
-            const auto r = client();
-            // Retained contents allow genuine dirty-rectangle paints.
-            auto props = D2D1::RenderTargetProperties(); props.dpiX = props.dpiY = 96;
-            if (FAILED(factory_->CreateHwndRenderTarget(props, D2D1::HwndRenderTargetProperties(window_,
-                D2D1::SizeU(std::max(1L,r.right),std::max(1L,r.bottom)), D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS), &target_))) return false;
-            if (FAILED(target_->CreateSolidColorBrush(color(style_.text), &brush_))) { discard_target(); return false; }
-        }
         if (!text_format_) {
             LOGFONTW lf{}; GetObjectW(font_, sizeof(lf), &lf);
             if (FAILED(text_factory_->CreateTextFormat(lf.lfFaceName[0] ? lf.lfFaceName : L"Segoe UI", nullptr,
@@ -724,15 +868,6 @@ class viewport {
                     secondary.baseline-float(ink_[1].above),secondary.baseline+float(ink_[1].below)};
             else direct_lines_=gdi_lines_;
         }
-        if(!symmetric_) {
-            // As in the tabs (tab_text_renderer): small text renders in natural
-            // mode, which smooths only horizontally, and left round emoji with
-            // stepped tops and bottoms.
-            ComPtr<IDWriteRenderingParams> defaults;
-            if(SUCCEEDED(text_factory_->CreateRenderingParams(&defaults)))
-                text_factory_->CreateCustomRenderingParams(defaults->GetGamma(),defaults->GetEnhancedContrast(),0,
-                    DWRITE_PIXEL_GEOMETRY_FLAT,DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,&symmetric_);
-        }
         if (!queue_text_format_) {
             LOGFONTW lf{}; GetObjectW(queue_font_?queue_font_:font_,sizeof(lf),&lf);
             if (FAILED(text_factory_->CreateTextFormat(lf.lfFaceName[0]?lf.lfFaceName:L"Segoe UI",nullptr,
@@ -741,6 +876,108 @@ class viewport {
                 DWRITE_FONT_STRETCH_NORMAL,float(std::max(1L,std::abs(lf.lfHeight))),L"",&queue_text_format_))) return false;
             queue_text_format_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             queue_text_format_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
+        return true;
+    }
+    int measure_gdi_width(HDC dc,HFONT font,const std::wstring& text) const {
+        if(!dc || text.empty()) return 0;
+        const auto old=SelectObject(dc,font);
+        RECT extent{};
+        DrawTextW(dc,text.c_str(),int(text.size()),&extent,DT_LEFT|DT_SINGLELINE|DT_CALCRECT|DT_NOPREFIX);
+        SelectObject(dc,old);
+        return std::max(0,int(extent.right-extent.left));
+    }
+    int measure_dwrite_width(IDWriteTextFormat* format,const std::wstring& text) {
+        if(text.empty() || !text_factory_ || !format) return 0;
+        ComPtr<IDWriteTextLayout> layout;
+        if(FAILED(text_factory_->CreateTextLayout(text.c_str(),static_cast<UINT32>(text.size()),format,65536.f,float(std::max(1,style_.row_height)),&layout))) return 0;
+        DWRITE_TEXT_METRICS metrics{};
+        if(FAILED(layout->GetMetrics(&metrics))) return 0;
+        return int(std::ceil(std::max(metrics.width,metrics.widthIncludingTrailingWhitespace)));
+    }
+    int measure_column(const viewport_column_measure& query) {
+        ensure_text_formats();
+        if(query.state_column) {
+            const auto lines=text_lines(nullptr); const int content=int(lines.band_height);
+            const int gap=std::max(1,style_.padding/2), stroke=std::max(1,style_.padding/6);
+            const int badge_height=std::min(content,queue_text_height_+2*stroke);
+            int max_inside=std::min(std::max(style_.state_check_size,style_.state_play_size),content)+gap+badge_height;
+            if(query.state_at && query.row_count>0) {
+                HDC dc=GetDC(window_);
+                const HFONT qfont=queue_font_?queue_font_:font_;
+                std::wstring last_queue; int last_qw=0;
+                for(size_t row=0;row<query.row_count;++row) {
+                    bool playing=false; std::wstring queue;
+                    query.state_at(row,playing,queue);
+                    if(queue.empty()) continue;
+                    int qw=last_qw;
+                    if(queue!=last_queue) {
+                        last_queue=queue;
+                        qw=std::max(measure_gdi_width(dc,qfont,queue),measure_dwrite_width(queue_text_format_.Get(),queue));
+                        last_qw=qw;
+                    }
+                    const int marker=playing?std::min(style_.state_play_size,content)+gap:0;
+                    max_inside=std::max(max_inside,marker+qw+2*(gap+stroke));
+                }
+                if(dc) ReleaseDC(window_,dc);
+            }
+            return max_inside+2*style_.padding;
+        }
+        if(query.row_count==0 || !query.text_at) return 0;
+        HDC dc=GetDC(window_);
+        const HFONT sec_font=extra_font_?extra_font_:font_;
+        struct candidate { int gdi; std::wstring text; };
+        int max_p=0, max_s=0; std::wstring last_p, last_s;
+        std::vector<candidate> cand_p, cand_s;
+        auto record=[&](HFONT font,const std::wstring& text,std::wstring& last,int& best,std::vector<candidate>& list) {
+            if(text.empty() || text==last) return;
+            last=text;
+            const int w=dc?measure_gdi_width(dc,font,text):int(text.size());
+            if(w>=best*80/100) {
+                best=std::max(best,w);
+                list.push_back({w,text});
+                if(list.size()>64) {
+                    const int cutoff=best*80/100;
+                    list.erase(std::remove_if(list.begin(),list.end(),[&](const candidate& c){return c.gdi<cutoff;}),list.end());
+                    if(list.size()>32) {
+                        std::nth_element(list.begin(),list.begin()+31,list.end(),[](const candidate& a,const candidate& b){return a.gdi>b.gdi;});
+                        list.resize(32);
+                    }
+                }
+            }
+        };
+        std::wstring primary, secondary;
+        for(size_t row=0;row<query.row_count;++row) {
+            primary.clear(); secondary.clear();
+            query.text_at(row,primary,secondary);
+            record(font_,primary,last_p,max_p,cand_p);
+            if(style_.extra_line && !secondary.empty()) record(sec_font,secondary,last_s,max_s,cand_s);
+        }
+        if(dc) ReleaseDC(window_,dc);
+        int max_text=std::max(max_p,max_s);
+        for(const auto& c:cand_p) if(c.gdi>=max_p*80/100) max_text=std::max(max_text,measure_dwrite_width(text_format_.Get(),c.text));
+        for(const auto& c:cand_s) if(c.gdi>=max_s*80/100) max_text=std::max(max_text,measure_dwrite_width(extra_text_format_.Get(),c.text));
+        return max_text>0?max_text+2*style_.padding:0;
+    }
+    bool resources() {
+        if (!factory_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.GetAddressOf()))) return false;
+        if (!ensure_text_formats()) return false;
+        if (!target_) {
+            const auto r = client();
+            // Retained contents allow genuine dirty-rectangle paints.
+            auto props = D2D1::RenderTargetProperties(); props.dpiX = props.dpiY = 96;
+            if (FAILED(factory_->CreateHwndRenderTarget(props, D2D1::HwndRenderTargetProperties(window_,
+                D2D1::SizeU(std::max(1L,r.right),std::max(1L,r.bottom)), D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS), &target_))) return false;
+            if (FAILED(target_->CreateSolidColorBrush(color(style_.text), &brush_))) { discard_target(); return false; }
+        }
+        if(!symmetric_) {
+            // As in the tabs (tab_text_renderer): small text renders in natural
+            // mode, which smooths only horizontally, and left round emoji with
+            // stepped tops and bottoms.
+            ComPtr<IDWriteRenderingParams> defaults;
+            if(SUCCEEDED(text_factory_->CreateRenderingParams(&defaults)))
+                text_factory_->CreateCustomRenderingParams(defaults->GetGamma(),defaults->GetEnhancedContrast(),0,
+                    DWRITE_PIXEL_GEOMETRY_FLAT,DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,&symmetric_);
         }
         for(size_t i=0;i<group_text_formats_.size();++i) if(!group_text_formats_[i]) {
             LOGFONTW lf{}; GetObjectW(group_fonts_[i]?group_fonts_[i]:font_,sizeof(lf),&lf);
@@ -813,6 +1050,7 @@ class viewport {
             // Blank space in a special cell still consumes the click.
             if(!value) return true;
             const auto text=parse_colors(cell.text).text;
+            clear_special_hover();
             edit_row_=row; edit_column_=int(col); edit_moved_=false;
             edit_initial_=cell.special==special_column::rating?rating_value(text):int(mood_value(text));
             edit_value_=cell.special==special_column::rating?value:1-edit_initial_;
@@ -842,15 +1080,19 @@ class viewport {
     void draw_special(cached_cell& cell,const column_geometry& column,int row,float y,COLORREF foreground,HDC dc,COLORREF background) {
         const auto parsed=parse_colors(cell.text);
         const bool heart=cell.special==special_column::mood;
-        const auto default_accent=heart?RGB(255,120,170):RGB(255,255,50);
+        const auto default_accent=style_.focus;
         const auto accent=parsed.runs.empty()?default_accent:COLORREF(resolve_color(parsed.runs.front(),default_accent,background,style_.focus));
         const auto g=icon_geometry(column,cell.special);
         const int value=edit_row_==row && edit_column_>=0 && &cell==&cells(row)[edit_column_]?edit_value_:
             cell.special==special_column::rating?rating_value(parsed.text):int(mood_value(parsed.text));
         const int icon_size=heart?style_.mood_icon_size:style_.rating_icon_size;
         const auto lines=text_lines(dc); const int band=int(lines.band_height);
+        const int hover_val=edit_row_<0 && row==hover_row_ && hover_special_col_>=0 && &cell==&cells(row)[hover_special_col_]?hover_special_value_:0;
+        const COLORREF hover_accent=mix(accent,RGB(255,255,255),85);
         for(int i=0;i<g.count;++i) {
-            const bool filled=i<value, dot=!heart && !filled && style_.rating_dots;
+            const bool filled=i<value;
+            const auto slot_style=special_slot_style(heart,filled,i,hover_val);
+            const bool dot=!heart && !filled && !slot_style.draw_accent && style_.rating_dots;
             const unsigned size=unsigned(std::clamp(std::min({dot?style_.rating_dot_size:icon_size,heart?g.pitch:icon_size,band}),1,256));
             const uint64_t shape=dot?5:heart?1:0;
             // Whole physical pixels keep Direct2D from resampling stars during
@@ -868,15 +1110,11 @@ class viewport {
                 }
                 draw_image(found->second,x,top,float(size),float(size),dc);
             };
-            if(heart) layer(filled?accent:foreground,filled?255:0x16);
-            else {
-                layer(foreground,dot?0x60:0x20); // Faint base at every position.
-                if(filled) {
-                    // JSPlaylist's unblurred lower-right edge, under the star.
-                    layer(RGB(0,0,0),40,unsigned(std::clamp(std::lround(style_.rating_shadow_offset*4),1L,255L)));
-                    layer(accent,255);
-                }
-            }
+            if(slot_style.draw_base) layer(foreground,heart?0x16:(dot?0x60:0x20));
+            if(slot_style.draw_shadow)
+                layer(RGB(0,0,0),40,unsigned(std::clamp(std::lround(style_.rating_shadow_offset*4),1L,255L)));
+            if(slot_style.draw_accent)
+                layer(slot_style.brighten?hover_accent:accent,slot_style.accent_alpha);
         }
     }
     void prune_cache(int first, int end) {
@@ -1216,8 +1454,11 @@ class viewport {
                 // focused row stays distinct from alternating rows of a similar
                 // color (see the Focus outline opacity setting).
                 if(row==focus_ && style_.focus_alpha) {
-                    brush_->SetColor(color(mix(background,style_.focus,style_.focus_alpha)));
-                    target_->DrawRectangle(D2D1::RectF(.5f,y+.5f,float(bounds.right)-.5f,y+style_.row_height-.5f),brush_.Get());
+                    const auto border=row_focus_bounds(visual,bounds,columns);
+                    if(border.second>border.first) {
+                        brush_->SetColor(color(mix(background,style_.focus,style_.focus_alpha)));
+                        target_->DrawRectangle(D2D1::RectF(float(border.first)+.5f,y+.5f,float(border.second)-.5f,y+style_.row_height-.5f),brush_.Get());
+                    }
                 }
             }
             draw_group_columns(range.first,range.second,columns,nullptr);
@@ -1258,9 +1499,12 @@ class viewport {
                     }
                 }
                 if(row==focus_ && style_.focus_alpha) {
-                    const auto old_pen=SelectObject(out,GetStockObject(DC_PEN)), old_brush=SelectObject(out,GetStockObject(NULL_BRUSH));
-                    SetDCPenColor(out,mix(background,style_.focus,style_.focus_alpha)); Rectangle(out,rect.left,rect.top,rect.right,rect.bottom);
-                    SelectObject(out,old_pen); SelectObject(out,old_brush);
+                    const auto border=row_focus_bounds(visual,bounds,columns);
+                    if(border.second>border.first) {
+                        const auto old_pen=SelectObject(out,GetStockObject(DC_PEN)), old_brush=SelectObject(out,GetStockObject(NULL_BRUSH));
+                        SetDCPenColor(out,mix(background,style_.focus,style_.focus_alpha)); Rectangle(out,border.first,rect.top,border.second,rect.bottom);
+                        SelectObject(out,old_pen); SelectObject(out,old_brush);
+                    }
                 }
             }
             draw_group_columns(range.first,range.second,columns,out);
@@ -1270,6 +1514,37 @@ class viewport {
             if(old_bitmap){BitBlt(dc,0,bounds.top,bounds.right,bounds.bottom-bounds.top,memory,0,bounds.top,SRCCOPY);SelectObject(memory,old_bitmap);}
             if(bitmap) DeleteObject(bitmap); if(memory) DeleteDC(memory);
         }
+    }
+    // When grouping spans artwork across leading or trailing displayed columns
+    // (one or both of Cover and Artist Art), keep the row outline closed inside
+    // the neighboring text/data columns; middle artwork columns keep the existing style.
+    std::pair<int,int> row_focus_bounds(int visual,const RECT& bounds,const std::vector<column_geometry>& columns) const {
+        int left=bounds.left, right=bounds.right;
+        if(columns.size()<2 || visual<0 || size_t(visual)>=group_layout_.slots.size()) return {left,right};
+        // Track slots carry group==-1 in group_geometry; locate the enclosing band via group_ends/group_slots.
+        const auto found=std::upper_bound(group_layout_.group_ends.begin(),group_layout_.group_ends.end(),size_t(visual));
+        if(found==group_layout_.group_ends.end()) return {left,right};
+        const size_t group_index=size_t(found-group_layout_.group_ends.begin());
+        if(group_index>=groups_.size() || group_index>=group_layout_.group_slots.size() || size_t(visual)<group_layout_.group_slots[group_index]) return {left,right};
+        const auto& group=groups_[group_index];
+        if(group.artwork_in_header || group.collapsed) return {left,right};
+        std::vector<int> ordered; ordered.reserve(columns.size());
+        for(size_t i=0;i<columns.size();++i) if(columns[i].rect.right>columns[i].rect.left) ordered.push_back(int(i));
+        if(ordered.size()<2) return {left,right};
+        std::stable_sort(ordered.begin(),ordered.end(),[&](int a,int b) {
+            return columns[size_t(a)].rect.left<columns[size_t(b)].rect.left;
+        });
+        auto has_artwork=[&](int col) {
+            return col>=0 && ((group.cover && group.cover_column==col) || (group.artist_art && group.artist_column==col));
+        };
+        size_t lead=0;
+        while(lead<ordered.size() && has_artwork(ordered[lead])) ++lead;
+        if(lead>=ordered.size()) return {left,right};
+        size_t trail=ordered.size();
+        while(trail>lead && has_artwork(ordered[trail-1])) --trail;
+        if(lead>0) left=std::max(int(bounds.left),int(columns[size_t(ordered[lead-1])].rect.right));
+        if(trail<ordered.size()) right=std::min(int(bounds.right),int(columns[size_t(ordered[trail])].rect.left));
+        return {left,right};
     }
     void draw_group_columns(size_t first,size_t end,const std::vector<column_geometry>& columns,HDC dc) {
         const auto bounds=body();
@@ -1344,7 +1619,7 @@ class viewport {
                 RECT r{LONG(left+(line%2?left_width:0)),LONG(text_y+(line/2)*h),LONG(line%2?right:left+left_width-p),LONG(text_y+(line/2+1)*h)};
                 SelectObject(dc,group_fonts_[line]?group_fonts_[line]:font_);
                 SetTextColor(dc,line<2?primary:secondary);
-                if(r.right>r.left) draw_gdi_line(dc,lines[line],r,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX|(line%2?DT_RIGHT:DT_LEFT),search_highlight_field(g.fields[line],search_.field));
+                if(r.right>r.left) draw_gdi_line(dc,lines[line],r,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX|(line%2?DT_RIGHT:DT_LEFT),search_highlight_field(g.fields[line],search_.field),bg);
             }
         } else {
             brush_->SetColor(color(bg)); target_->FillRectangle(D2D1::RectF(0,y,float(bounds.right),y+height),brush_.Get());
@@ -1354,7 +1629,7 @@ class viewport {
                 ComPtr<IDWriteTextLayout> layout;
                 draw_line(lines[line],layout,group_text_formats_[line].Get(),
                     std::max(0,(line%2?right_width:left_width-p)),h,line%2?HDF_RIGHT:HDF_LEFT,
-                    left+(line%2?left_width:0),text_y+(line/2)*h,line<2?primary:secondary,search_highlight_field(g.fields[line],search_.field));
+                    left+(line%2?left_width:0),text_y+(line/2)*h,line<2?primary:secondary,search_highlight_field(g.fields[line],search_.field),bg);
             }
         }
         for(int kind=0;g.artwork_in_header && kind<2;++kind) {
@@ -1531,10 +1806,10 @@ class viewport {
                 dirty_pending_=false; return 0;
             }
             break;
-        case WM_VSCROLL: cancel_edit(); if (!suspended_) vertical(wp); return 0;
+        case WM_VSCROLL: cancel_edit(); clear_special_hover(); hide_tooltip(); if (!suspended_) vertical(wp); return 0;
         case WM_HSCROLL: return 0;
         case WM_MOUSEWHEEL: {
-            cancel_edit();
+            cancel_edit(); clear_special_hover(); hide_tooltip();
             if (GET_KEYSTATE_WPARAM(wp)&MK_CONTROL) return SendMessageW(GetParent(window_),msg,wp,lp);
             if (suspended_) return 0;
             scroll_.cancel_inertia();
@@ -1582,7 +1857,7 @@ class viewport {
             }
             return 0;
         }
-        case WM_MOUSELEAVE: hide_tooltip(); hover_row_=-1; return 0;
+        case WM_MOUSELEAVE: clear_special_hover(); hide_tooltip(); hover_row_=-1; return 0;
         case WM_MOUSEHOVER: show_tooltip(); return 0;
         case WM_MOUSEMOVE:
             if(edit_row_>=0) { move_edit({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)}); return 0; }
@@ -1602,7 +1877,7 @@ class viewport {
             mouse_down_=false; defer_single_=false; drag_group_=-1; if (GetCapture()==window_) ReleaseCapture(); return 0;
         case WM_CAPTURECHANGED: cancel_edit(); KillTimer(window_,drag_timer); mouse_down_=drag_sent_=defer_single_=false; drag_group_=-1; return 0;
         case WM_CANCELMODE:
-            cancel_edit();
+            cancel_edit(); clear_special_hover();
             KillTimer(window_,drag_timer);
             touching_=mouse_down_=drag_sent_=false; drag_group_=-1; scroll_.cancel_inertia(); if (GetCapture()==window_) ReleaseCapture(); return 0;
         case WM_RBUTTONDOWN: {
@@ -1726,7 +2001,7 @@ class viewport {
             auto* info=reinterpret_cast<LVHITTESTINFO*>(lp);
             info->iItem=hit(info->pt); info->flags=info->iItem>=0?LVHT_ONITEMLABEL:LVHT_NOWHERE; return info->iItem;
         }
-        case LVM_ENSUREVISIBLE: reveal(static_cast<int>(wp)); return TRUE;
+        case LVM_ENSUREVISIBLE: reveal(static_cast<int>(wp),lp!=0); return TRUE;
         case LVM_SCROLL:
             cancel_edit();
             scroll_.by(static_cast<int>(lp)); layout(); animate(); invalidate_body(); return TRUE;
@@ -1845,7 +2120,7 @@ class viewport {
             scroll_.reset(position); sync_scrollbar(); invalidate_body(); return 0;
         }
         case suspend_input_message:
-            cancel_edit();
+            cancel_edit(); clear_special_hover();
             suspended_=wp!=0; scrollbar_.enable(!suspended_);
             if (suspended_) {
                 hide_tooltip(); hover_row_=-1; drop_slot_=-1; KillTimer(window_,drag_timer);
@@ -1854,6 +2129,8 @@ class viewport {
                 cache_.clear();
             } else animate();
             return 0;
+        case measure_column_message:
+            return measure_column(*reinterpret_cast<const viewport_column_measure*>(lp));
         }
         return DefWindowProcW(window_,msg,wp,lp);
     }
@@ -1894,6 +2171,9 @@ void configure_playlist_viewport(HWND w,const viewport_style& style) { SendMessa
 void resize_playlist_column_pair(HWND w,int left,int right,int left_width,int right_width) {
     const column_pair_widths pair{left,right,left_width,right_width};
     SendMessageW(w,resize_column_pair_message,0,reinterpret_cast<LPARAM>(&pair));
+}
+int measure_playlist_column(HWND w,const viewport_column_measure& query) {
+    return int(SendMessageW(w,measure_column_message,0,reinterpret_cast<LPARAM>(&query)));
 }
 void invalidate_playlist_row(HWND w,int row) { SendMessageW(w,invalidate_row_message,static_cast<WPARAM>(row),0); }
 void invalidate_playlist_rows(HWND w,const std::function<bool(int)>& affected) { SendMessageW(w,invalidate_rows_message,0,reinterpret_cast<LPARAM>(&affected)); }

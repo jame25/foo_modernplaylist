@@ -122,4 +122,52 @@ struct incremental_search {
         } else if(ch>=L' ' && ch!=0x7f && text.size()<256) text+=ch;
     }
 };
+inline constexpr size_t max_search_history=16;
+template<class String> inline bool record_search_history(std::vector<String>& history,const String& query,size_t limit=max_search_history) {
+    if(query.empty() || !limit) return false;
+    auto is_space=[](auto ch) { return ch==' ' || ch=='\t' || ch=='\r' || ch=='\n'; };
+    size_t first=0, last=query.size();
+    while(first<last && is_space(query[first])) ++first;
+    while(last>first && is_space(query[last-1])) --last;
+    if(first>=last) return false;
+    const String trimmed=query.substr(first,last-first);
+    history.erase(std::remove(history.begin(),history.end(),trimmed),history.end());
+    history.insert(history.begin(),trimmed);
+    if(history.size()>limit) history.resize(limit);
+    return true;
+}
+inline std::string serialize_search_history(const std::vector<std::string>& history) {
+    std::string out;
+    for(size_t i=0;i<history.size() && i<max_search_history;++i) {
+        if(i) out+='\n';
+        for(const char ch:history[i]) {
+            if(ch=='\\') out+="\\\\";
+            else if(ch=='\n') out+="\\n";
+            else if(ch=='\r') out+="\\r";
+            else out+=ch;
+        }
+    }
+    return out;
+}
+inline std::vector<std::string> deserialize_search_history(const std::string& raw,size_t limit=max_search_history) {
+    std::vector<std::string> result;
+    if(raw.empty() || !limit) return result;
+    std::string item;
+    auto push=[&]() {
+        if(!item.empty() && result.size()<limit && std::find(result.begin(),result.end(),item)==result.end())
+            result.push_back(item);
+        item.clear();
+    };
+    for(size_t i=0;i<raw.size();++i) {
+        if(raw[i]=='\n') { push(); continue; }
+        if(raw[i]=='\\' && i+1<raw.size()) {
+            const char next=raw[++i];
+            if(next=='n') item+='\n';
+            else if(next=='r') item+='\r';
+            else item+=next;
+        } else item+=raw[i];
+    }
+    push();
+    return result;
+}
 }

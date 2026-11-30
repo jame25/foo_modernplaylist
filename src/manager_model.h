@@ -10,9 +10,23 @@ inline manager_status_geometry manager_status_layout(int width,int desired_butto
     const int button=std::min(std::max(0,desired_button_width),width/3);
     return {width-2*button,button};
 }
-inline std::wstring manager_status_text(bool active,size_t count) {
+struct tab_list_slot { int left, right; };
+// Right-side horizontal span reserved for the overflow playlist button, aligned
+// with the search row's three right-hand buttons (Ungrouped / Grouped / Sort).
+// Shared by layout() when overflowing and show_tab_list() when middle-clicking.
+inline tab_list_slot manager_list_slot(int width,int button_width,int spacing) {
+    width=std::max(0,width); button_width=std::max(0,button_width); spacing=std::max(0,spacing);
+    const int slot3_x=std::max(0,width-spacing-button_width);
+    const int slot2_x=std::max(0,slot3_x-spacing-button_width);
+    const int slot1_x=std::max(0,slot2_x-spacing-button_width);
+    const int list_w=std::min(button_width,std::max(0,slot2_x-spacing-slot1_x));
+    return {slot1_x,slot1_x+list_w};
+}
+inline std::wstring manager_status_text(bool active,size_t total,size_t selected=0,size_t shown=size_t(-1)) {
     if(!active) return L"No active playlist";
-    return std::to_wstring(count)+(count==1?L" item":L" items");
+    if(selected>0) return std::to_wstring(selected)+L"/"+std::to_wstring(total)+L" items";
+    if(shown<total) return std::to_wstring(shown)+L"/"+std::to_wstring(total)+L" items";
+    return std::to_wstring(total)+(total==1?L" item":L" items");
 }
 // One pixel coordinate system for painting, hit testing, scrolling and drops.
 // Padding is empty strip before the first and after the last tab; it is part

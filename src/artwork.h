@@ -87,6 +87,20 @@ inline bool valid_artwork(const artwork_settings& s) {
     return s.margin<=24 && s.source>=1 && s.source<=4 && s.opacity<=255 && s.blur<=32 &&
         (s.mode==1 || s.mode==4) && s.region<=1 && s.dimming<=255 && s.path.size()<=16384;
 }
+// Expand a leading '~' (~, ~\..., ~/...) to foobar2000's profile directory so
+// custom wallpaper paths such as ~\default.jpg work without machine-specific paths.
+inline std::wstring expand_profile_path(const std::wstring& path,std::wstring profile_dir) {
+    if(profile_dir.empty() || path.empty() || path[0]!=L'~') return path;
+    if(path.size()>1 && path[1]!=L'\\' && path[1]!=L'/') return path;
+    while(!profile_dir.empty() && (profile_dir.back()==L'\\' || profile_dir.back()==L'/')) profile_dir.pop_back();
+    if(profile_dir.empty()) return path;
+    if(path.size()==1) return profile_dir;
+    std::wstring suffix=path.substr(2);
+    const bool backslash=profile_dir.find(L'\\')!=std::wstring::npos ||
+        (profile_dir.size()>=2 && profile_dir[1]==L':');
+    if(backslash) std::replace(suffix.begin(),suffix.end(),L'/',L'\\');
+    return profile_dir+L'\\'+suffix;
+}
 struct image_rect { double x=0,y=0,w=0,h=0; };
 inline image_rect image_placement(unsigned width,unsigned height,double w,double h,unsigned mode) {
     if(!width || !height || w<=0 || h<=0) return {};

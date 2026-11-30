@@ -18,7 +18,7 @@ struct viewport_style {
     COLORREF row = 0, alternate = 0, text = 0, selection = 0, selected_text = 0, focus = 0;
     bool alternating = true, group_parity = false, extra_line = false, derived_extra_color = true;
     unsigned selection_alpha = 255, focus_alpha = 255, tooltip_delay = 650, tooltip_alpha = 255;
-    bool tooltips = false, enqueue_default = false, selected_tooltips = true;
+    bool tooltips = false, enqueue_default = false, selected_tooltips = true, truncated_tooltips = false;
     COLORREF secondary = 0;
     artwork_settings artwork;
     int cover_margin=4;
@@ -104,6 +104,14 @@ HWND create_playlist_viewport(HWND parent, HINSTANCE instance);
 void configure_playlist_viewport(HWND window, const viewport_style& style);
 // Apply both sides of a divider without exposing an intermediate column layout.
 void resize_playlist_column_pair(HWND window,int left,int right,int left_width,int right_width);
+struct viewport_column_measure {
+    size_t row_count = 0;
+    bool state_column = false;
+    std::function<void(size_t row, std::wstring& primary, std::wstring& secondary)> text_at;
+    std::function<void(size_t row, bool& playing, std::wstring& queue)> state_at;
+};
+// Measure the widest content in a column (including padding) across both renderers.
+int measure_playlist_column(HWND window,const viewport_column_measure& query);
 void invalidate_playlist_row(HWND window, int row); // drops cached text and coalesces dirty rects
 // The predicate is called synchronously, only for bounded cached rows.
 void invalidate_playlist_rows(HWND window, const std::function<bool(int)>& affected);

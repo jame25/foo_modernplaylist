@@ -52,12 +52,16 @@ inline constexpr group_font_styles default_group_fonts{{{1,true},{1,true},{-1,fa
 struct grouping_settings {
     bool enabled=false, playlist_filter=false, collapse_default=false, autocollapse=false;
     bool artwork_in_header=true;
+    bool filter_matched=false;
     unsigned header_rows=2, pattern=0; // Header height: 2 (Default, two lines) or 3 (Larger, three lines).
     group_font_styles fonts=default_group_fonts; // One per header field; shared by all templates.
     std::vector<group_pattern> patterns=default_patterns();
     // A playlist filter selects a template without changing the master switch
     // or the panel's shared columns.
     bool active() const { return enabled && pattern<patterns.size() && patterns[pattern].show_headers; }
+    // The panel's Grouped/Ungrouped view toggle stays grouped when a playlist
+    // merely overrides its own template (such as No grouping) via a filter.
+    bool view_grouped() const { return active() || (enabled && playlist_filter && filter_matched); }
 };
 inline std::vector<std::string> filter_names(const std::string& filter) {
     std::vector<std::string> names;
@@ -70,30 +74,82 @@ inline std::vector<std::string> filter_names(const std::string& filter) {
     }
     return names;
 }
+// How a playlist receives its group template under Enable Playlist Filter:
+// none (manual choice), wildcard (matches a '*' fallback template), or
+// exact (explicitly named in a template's filter).
+enum class playlist_filter_match { none, wildcard, exact };
+struct playlist_filter_assignment {
+    playlist_filter_match match=playlist_filter_match::none;
+    size_t pattern=0;
+};
 // Exact playlist names override the first default (*) in displayed template
 // order. With no assignment, the user's manual choice stays in effect.
-inline size_t assigned_pattern(const std::vector<group_pattern>& patterns,const std::string& name,const std::vector<size_t>& order={}) {
-    size_t default_pattern=patterns.size();
+inline playlist_filter_assignment inspect_playlist_filter(const std::vector<group_pattern>& patterns,const std::string& name,const std::vector<size_t>& order={}) {
+    playlist_filter_assignment result{playlist_filter_match::none,patterns.size()};
     for(size_t slot=0;slot<patterns.size();++slot) {
         const size_t i=order.empty()?slot:order[slot];
         for(const auto& part:filter_names(patterns[i].playlist_filter)) {
-            if(part==name && part!="*") return i;
-            if(part=="*" && default_pattern==patterns.size()) default_pattern=i;
+            if(part==name && part!="*") return {playlist_filter_match::exact,i};
+            if(part=="*" && result.match==playlist_filter_match::none) result={playlist_filter_match::wildcard,i};
         }
     }
-    return default_pattern;
+    return result;
+}
+inline size_t assigned_pattern(const std::vector<group_pattern>& patterns,const std::string& name,const std::vector<size_t>& order={}) {
+    return inspect_playlist_filter(patterns,name,order).pattern;
+}
+// Remove any explicit playlist-filter entry for name across all templates,
+// while preserving '*' wildcards and all other playlists.
+inline bool clear_playlist_filter(std::vector<group_pattern>& patterns,const std::string& name) {
+    if(name.empty()) return false;
+    bool removed=false;
+    for(auto& pattern:patterns) {
+        bool pattern_changed=false;
+        std::string rebuilt;
+        for(const auto& part:filter_names(pattern.playlist_filter)) {
+            if(part==name && part!="*") { pattern_changed=true; continue; }
+            if(!rebuilt.empty()) rebuilt+="; ";
+            rebuilt+=part;
+        }
+        if(pattern_changed) { pattern.playlist_filter=std::move(rebuilt); removed=true; }
+    }
+    return removed;
+}
+// Assign a playlist explicitly to target's filter, moving it from any other
+// template while preserving '*' wildcards and other playlists.
+inline bool assign_playlist_filter(std::vector<group_pattern>& patterns,size_t target,const std::string& name) {
+    if(name.empty() || target>=patterns.size()) return false;
+    for(size_t i=0;i<patterns.size();++i) {
+        std::string rebuilt;
+        for(const auto& part:filter_names(patterns[i].playlist_filter)) {
+            if(part==name && part!="*") continue;
+            if(!rebuilt.empty()) rebuilt+="; ";
+            rebuilt+=part;
+        }
+        if(i==target) {
+            if(!rebuilt.empty()) rebuilt+="; ";
+            rebuilt+=name;
+        }
+        patterns[i].playlist_filter=std::move(rebuilt);
+    }
+    return true;
 }
 inline size_t matching_pattern(const std::vector<group_pattern>& patterns,const std::string& name,size_t fallback,const std::vector<size_t>& order={}) {
     if(patterns.empty()) return 0;
     const auto assigned=assigned_pattern(patterns,name,order);
     return assigned<patterns.size()?assigned:std::min(fallback,patterns.size()-1);
 }
-inline bool apply_playlist_filter(grouping_settings& settings,const std::string& name,const std::vector<size_t>& order={}) {
-    if(!settings.enabled || !settings.playlist_filter || settings.patterns.empty()) return false;
-    const auto pattern=matching_pattern(settings.patterns,name,settings.pattern,order);
+inline bool apply_playlist_filter(grouping_settings& settings,const std::string& name,size_t fallback,const std::vector<size_t>& order={}) {
+    if(!settings.enabled || !settings.playlist_filter || settings.patterns.empty()) { settings.filter_matched=false; return false; }
+    const auto assigned=assigned_pattern(settings.patterns,name,order);
+    settings.filter_matched=assigned<settings.patterns.size();
+    const auto pattern=settings.filter_matched?assigned:std::min(fallback,settings.patterns.size()-1);
     if(pattern==settings.pattern) return false;
     settings.pattern=static_cast<unsigned>(pattern);
     return true;
+}
+inline bool apply_playlist_filter(grouping_settings& settings,const std::string& name,const std::vector<size_t>& order={}) {
+    return apply_playlist_filter(settings,name,settings.pattern,order);
 }
 // The built-in Album template's bottom right format before the group fields,
 // when the count and length were appended to it.
