@@ -156,8 +156,14 @@ void toggle_special(special_playlist kind) {
     auto index=locate(kind);
     if(kind==special_playlist::queue && index==pfc::infinite_size) queue_guard.release();
     if(enabled(kind)) {
-        // Use the host's removal confirmation; cancellation keeps the feature on.
-        if(index!=pfc::infinite_size && !pm->remove_playlist_user(index)) return;
+        // Use the host's removal confirmation when other playlists exist;
+        // remove_playlist_user() refuses to delete the last remaining playlist.
+        if(index!=pfc::infinite_size) {
+            const bool removed=pm->get_playlist_count()<=1
+                ? pm->remove_playlist(index)
+                : pm->remove_playlist_user(index);
+            if(!removed) return;
+        }
         enabled(kind)=false;
         if(kind==special_playlist::queue) queue_guard.release();
         return;

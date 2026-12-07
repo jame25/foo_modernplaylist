@@ -127,17 +127,14 @@ struct star_geometry {
 };
 // Hover highlight/preview rules shared by both Rating stars and Mood hearts.
 struct special_hover_style {
-    bool draw_base=true, draw_shadow=false, draw_accent=false, brighten=false;
+    bool draw_base=true, draw_shadow=false, draw_accent=false, enlarge=false;
     unsigned accent_alpha=255;
 };
 inline special_hover_style special_slot_style(bool heart,bool filled,int index,int hover_value) {
     if(hover_value<=0) return {!heart || !filled,!heart && filled,filled,false,255};
-    if(heart) return {!filled,false,true,filled,filled?255U:130U};
+    if(heart) return {!filled,false,true,true,filled?255U:145U};
     const bool in_hover=index<hover_value;
-    if(filled && in_hover) return {true,true,true,true,255U};
-    if(!filled && in_hover) return {true,false,true,false,130U};
-    if(filled && !in_hover) return {true,false,true,false,110U};
-    return {true,false,false,false,0U};
+    return {true,in_hover,in_hover,false,in_hover?255U:0U};
 }
 inline star_geometry stars(int left,int width,int pitch,int alignment) {
     star_geometry g; g.pitch=std::max(1,pitch); g.count=std::clamp(width/g.pitch,0,5);

@@ -167,6 +167,8 @@ class viewport {
     ComPtr<ID2D1Factory> factory_;
     ComPtr<ID2D1HwndRenderTarget> target_;
     ComPtr<ID2D1SolidColorBrush> brush_;
+    ComPtr<ID2D1DCRenderTarget> tooltip_dc_target_;
+    ComPtr<ID2D1SolidColorBrush> tooltip_dc_brush_;
     ComPtr<IDWriteFactory> text_factory_;
     ComPtr<IDWriteTextFormat> text_format_, extra_text_format_, queue_text_format_;
     std::array<ComPtr<IDWriteTextFormat>,6> group_text_formats_;
@@ -263,6 +265,35 @@ class viewport {
     }
     const wchar_t* tooltip_title() const { return style_.selected_tooltips?L"Selected track":L"Track"; }
     int tooltip_padding() const { return std::max(4,style_.padding); }
+    bool draw_compact_tooltip_dwrite(HDC dc,const RECT& bounds,const RECT& text_rect) {
+        if(tooltip_text_.empty() || !ensure_text_formats() || !text_factory_ || !text_format_) return false;
+        if(!factory_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,factory_.GetAddressOf()))) return false;
+        if(!tooltip_dc_target_) {
+            const auto props=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE),96.f,96.f,D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE);
+            if(FAILED(factory_->CreateDCRenderTarget(&props,tooltip_dc_target_.GetAddressOf()))) return false;
+            tooltip_dc_target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        }
+        if(!tooltip_dc_brush_ && FAILED(tooltip_dc_target_->CreateSolidColorBrush(color(style_.text),tooltip_dc_brush_.GetAddressOf()))) {
+            tooltip_dc_target_.Reset(); return false;
+        }
+        if(FAILED(tooltip_dc_target_->BindDC(dc,&bounds))) return false;
+        ComPtr<IDWriteTextLayout> layout;
+        const float w=float(std::max(1L,text_rect.right-text_rect.left));
+        const float h=float(std::max(1L,text_rect.bottom-text_rect.top));
+        if(FAILED(text_factory_->CreateTextLayout(tooltip_text_.c_str(),static_cast<UINT32>(tooltip_text_.size()),
+            text_format_.Get(),w,h,&layout))) return false;
+        layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        tooltip_dc_brush_->SetColor(color(style_.text));
+        tooltip_dc_target_->BeginDraw();
+        tooltip_dc_target_->DrawTextLayout(D2D1::Point2F(float(text_rect.left),float(text_rect.top)),layout.Get(),
+            tooltip_dc_brush_.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP|D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        const HRESULT hr=tooltip_dc_target_->EndDraw();
+        if(hr==D2DERR_RECREATE_TARGET) { tooltip_dc_brush_.Reset(); tooltip_dc_target_.Reset(); return false; }
+        return SUCCEEDED(hr);
+    }
     void paint_tooltip() {
         PAINTSTRUCT ps{}; HDC paint=BeginPaint(tooltip_,&ps);
         RECT bounds{}; GetClientRect(tooltip_,&bounds);
@@ -273,11 +304,12 @@ class viewport {
         const int saved=SaveDC(dc), pad=tooltip_padding();
         SetDCBrushColor(dc,style_.row); FillRect(dc,&bounds,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
         SetDCBrushColor(dc,style_.secondary); FrameRect(dc,&bounds,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-        SetBkMode(dc,TRANSPARENT); SetTextColor(dc,style_.text); SelectObject(dc,tooltip_font_?tooltip_font_:font_);
+        SetBkMode(dc,TRANSPARENT); SetTextColor(dc,style_.text); SelectObject(dc,font_);
         if(tooltip_compact_) {
             const int pad_y=std::max(2,pad/2);
             RECT text{pad,pad_y,bounds.right-pad,bounds.bottom-pad_y};
-            DrawTextW(dc,tooltip_text_.c_str(),int(tooltip_text_.size()),&text,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+            if(!draw_compact_tooltip_dwrite(dc,bounds,text))
+                DrawTextW(dc,tooltip_text_.c_str(),int(tooltip_text_.size()),&text,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
         } else {
             RECT title{pad,pad,bounds.right-pad,pad+tooltip_title_height_};
             DrawTextW(dc,tooltip_title(),-1,&title,DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
@@ -392,18 +424,34 @@ class viewport {
         const int pad=tooltip_padding();
         if(tooltip_compact_) {
             const int pad_y=std::max(2,pad/2);
-            HDC dc=GetDC(tooltip_); auto old=SelectObject(dc,tooltip_font_?tooltip_font_:font_);
-            RECT text{0,0,0,0};
-            DrawTextW(dc,tooltip_text_.c_str(),int(tooltip_text_.size()),&text,DT_SINGLELINE|DT_NOPREFIX|DT_CALCRECT);
-            SelectObject(dc,old); ReleaseDC(tooltip_,dc);
-            const int width=std::min(int(work.right-work.left),int(text.right)+2*pad+2);
-            const int height=std::min(int(work.bottom-work.top),int(text.bottom)+2*pad_y+2);
-            RECT anchor=tooltip_anchor_; MapWindowPoints(window_,nullptr,reinterpret_cast<POINT*>(&anchor),2);
-            int target_x=anchor.left-pad;
-            if(tooltip_align_==HDF_RIGHT) target_x=anchor.right+pad-width;
-            else if(tooltip_align_==HDF_CENTER) target_x=(anchor.left+anchor.right-width)/2;
-            const int x=std::clamp(target_x,int(work.left),std::max(int(work.left),int(work.right)-width));
-            const int y=std::clamp(int((anchor.top+anchor.bottom-height)/2),int(work.top),std::max(int(work.top),int(work.bottom)-height));
+            int text_w=0, text_h=0;
+            if(ensure_text_formats() && text_factory_ && text_format_ && !tooltip_text_.empty()) {
+                ComPtr<IDWriteTextLayout> layout;
+                if(SUCCEEDED(text_factory_->CreateTextLayout(tooltip_text_.c_str(),static_cast<UINT32>(tooltip_text_.size()),
+                    text_format_.Get(),65536.f,4096.f,&layout))) {
+                    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                    DWRITE_TEXT_METRICS metrics{};
+                    if(SUCCEEDED(layout->GetMetrics(&metrics))) {
+                        text_w=int(std::ceil(metrics.widthIncludingTrailingWhitespace));
+                        text_h=int(std::ceil(metrics.height));
+                    }
+                }
+            }
+            if(text_w<=0 || text_h<=0) {
+                HDC dc=GetDC(tooltip_); auto old=SelectObject(dc,font_);
+                RECT text{0,0,0,0};
+                DrawTextW(dc,tooltip_text_.c_str(),int(tooltip_text_.size()),&text,DT_SINGLELINE|DT_NOPREFIX|DT_CALCRECT);
+                SelectObject(dc,old); ReleaseDC(tooltip_,dc);
+                text_w=int(text.right); text_h=int(text.bottom);
+            }
+            const int width=std::min(int(work.right-work.left),std::max(1,text_w)+2*pad+2);
+            const int height=std::min(int(work.bottom-work.top),std::max(1,text_h)+2*pad_y+2);
+            const int x=std::clamp(int(cursor.x)+12,int(work.left),std::max(int(work.left),int(work.right)-width));
+            const int below_y=int(cursor.y)+20;
+            const int above_y=int(cursor.y)-height-4;
+            const int y=below_y+height<=int(work.bottom)
+                ? below_y
+                : std::clamp(above_y,int(work.top),std::max(int(work.top),int(work.bottom)-height));
             RECT next{x,y,x+width,y+height};
             tooltip_bounds_=next;
             SetWindowPos(tooltip_,HWND_TOPMOST,x,y,width,height,SWP_NOACTIVATE|(initial?SWP_SHOWWINDOW:0));
@@ -457,7 +505,7 @@ class viewport {
         if(style_.truncated_tooltips) {
             std::wstring text; RECT anchor{}; HFONT f=font_; int align=HDF_LEFT;
             if(!hit_truncated_text(hover_pt_,text,anchor,f,align)) return;
-            tooltip_compact_=true; tooltip_text_=std::move(text); tooltip_anchor_=anchor; tooltip_font_=f; tooltip_align_=align;
+            tooltip_compact_=true; tooltip_text_=std::move(text); tooltip_anchor_=anchor; tooltip_font_=font_; tooltip_align_=HDF_LEFT;
         } else {
             if(hover_row_<0 || hover_row_>=count()) return;
             viewport_tooltip_request request; request.row=hover_row_; notify(&request.hdr,viewport_tooltip_info);
@@ -787,7 +835,7 @@ class viewport {
         animate();
     }
 
-    void discard_target() { background_bitmap_={}; bitmaps_.clear(); bitmap_bytes_=0; brush_.Reset(); target_.Reset(); }
+    void discard_target() { background_bitmap_={}; bitmaps_.clear(); bitmap_bytes_=0; brush_.Reset(); target_.Reset(); tooltip_dc_brush_.Reset(); tooltip_dc_target_.Reset(); }
     void reset_text() {
         cancel_edit(); cache_.clear(); text_format_.Reset(); extra_text_format_.Reset(); queue_text_format_.Reset();
         for(auto& format:group_text_formats_) format.Reset();
@@ -1088,12 +1136,13 @@ class viewport {
         const int icon_size=heart?style_.mood_icon_size:style_.rating_icon_size;
         const auto lines=text_lines(dc); const int band=int(lines.band_height);
         const int hover_val=edit_row_<0 && row==hover_row_ && hover_special_col_>=0 && &cell==&cells(row)[hover_special_col_]?hover_special_value_:0;
-        const COLORREF hover_accent=mix(accent,RGB(255,255,255),85);
         for(int i=0;i<g.count;++i) {
             const bool filled=i<value;
             const auto slot_style=special_slot_style(heart,filled,i,hover_val);
-            const bool dot=!heart && !filled && !slot_style.draw_accent && style_.rating_dots;
-            const unsigned size=unsigned(std::clamp(std::min({dot?style_.rating_dot_size:icon_size,heart?g.pitch:icon_size,band}),1,256));
+            const bool dot=!heart && !slot_style.draw_accent && style_.rating_dots;
+            const int base_size=std::clamp(std::min({dot?style_.rating_dot_size:icon_size,heart?g.pitch:icon_size,band}),1,256);
+            const int max_enlarged=std::max(base_size,std::min(int(column.rect.right-column.rect.left),band));
+            const unsigned size=unsigned(std::clamp(slot_style.enlarge?std::min(max_enlarged,std::max(base_size+2,int(std::lround(base_size*1.15f)))):base_size,1,256));
             const uint64_t shape=dot?5:heart?1:0;
             // Whole physical pixels keep Direct2D from resampling stars during
             // smooth scrolling. The click/drag slots remain unchanged.
@@ -1114,7 +1163,7 @@ class viewport {
             if(slot_style.draw_shadow)
                 layer(RGB(0,0,0),40,unsigned(std::clamp(std::lround(style_.rating_shadow_offset*4),1L,255L)));
             if(slot_style.draw_accent)
-                layer(slot_style.brighten?hover_accent:accent,slot_style.accent_alpha);
+                layer(accent,slot_style.accent_alpha);
         }
     }
     void prune_cache(int first, int end) {

@@ -12,7 +12,7 @@
 #include <cwctype>
 #endif
 namespace modern_playlist {
-inline constexpr unsigned search_delay_ms=500, incremental_idle_ms=1000;
+inline constexpr unsigned search_delay_ms=500, incremental_idle_ms=1000, search_history_delay_ms=3000;
 struct search_field_definition { const wchar_t* label; const char* pattern; };
 // Append entries to preserve saved field IDs. Path includes directory and filename.
 inline constexpr search_field_definition search_fields[]={
@@ -122,8 +122,17 @@ struct incremental_search {
         } else if(ch>=L' ' && ch!=0x7f && text.size()<256) text+=ch;
     }
 };
-inline constexpr size_t max_search_history=16;
-template<class String> inline bool record_search_history(std::vector<String>& history,const String& query,size_t limit=max_search_history) {
+inline constexpr size_t max_search_history=16, max_search_history_length=80;
+template<class String> inline size_t search_history_codepoints(const String& text) {
+    size_t count=0;
+    if constexpr (sizeof(typename String::value_type)==1) {
+        for(const auto ch:text) if((static_cast<unsigned char>(ch)&0xc0)!=0x80) ++count;
+    } else {
+        for(const auto ch:text) if(static_cast<uint32_t>(ch)<0xdc00U || static_cast<uint32_t>(ch)>0xdfffU) ++count;
+    }
+    return count;
+}
+template<class String> inline bool record_search_history(std::vector<String>& history,const String& query,size_t limit=max_search_history,size_t max_length=max_search_history_length) {
     if(query.empty() || !limit) return false;
     auto is_space=[](auto ch) { return ch==' ' || ch=='\t' || ch=='\r' || ch=='\n'; };
     size_t first=0, last=query.size();
@@ -131,9 +140,16 @@ template<class String> inline bool record_search_history(std::vector<String>& hi
     while(last>first && is_space(query[last-1])) --last;
     if(first>=last) return false;
     const String trimmed=query.substr(first,last-first);
+    for(const auto ch:trimmed) if(ch=='\r' || ch=='\n') return false;
+    if(max_length && search_history_codepoints(trimmed)>max_length) return false;
     history.erase(std::remove(history.begin(),history.end(),trimmed),history.end());
     history.insert(history.begin(),trimmed);
     if(history.size()>limit) history.resize(limit);
+    return true;
+}
+template<class String> inline bool remove_search_history(std::vector<String>& history,size_t index) {
+    if(index>=history.size()) return false;
+    history.erase(history.begin()+ptrdiff_t(index));
     return true;
 }
 inline std::string serialize_search_history(const std::vector<std::string>& history) {
@@ -149,12 +165,14 @@ inline std::string serialize_search_history(const std::vector<std::string>& hist
     }
     return out;
 }
-inline std::vector<std::string> deserialize_search_history(const std::string& raw,size_t limit=max_search_history) {
+inline std::vector<std::string> deserialize_search_history(const std::string& raw,size_t limit=max_search_history,size_t max_length=max_search_history_length) {
     std::vector<std::string> result;
     if(raw.empty() || !limit) return result;
     std::string item;
     auto push=[&]() {
-        if(!item.empty() && result.size()<limit && std::find(result.begin(),result.end(),item)==result.end())
+        if(!item.empty() && result.size()<limit && item.find_first_of("\r\n")==std::string::npos &&
+           (!max_length || search_history_codepoints(item)<=max_length) &&
+           std::find(result.begin(),result.end(),item)==result.end())
             result.push_back(item);
         item.clear();
     };
