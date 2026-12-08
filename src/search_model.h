@@ -73,13 +73,48 @@ inline bool equal_search_text(const wchar_t* a,const wchar_t* b,size_t length) {
     return true;
 #endif
 }
+inline bool is_ascii_alnum(wchar_t ch) {
+    return (ch>=L'0' && ch<=L'9') || (ch>=L'A' && ch<=L'Z') || (ch>=L'a' && ch<=L'z');
+}
+inline bool is_search_alnum(wchar_t ch) {
+    if(ch<0x80) return is_ascii_alnum(ch);
+    if(ch==0x00a0 || ch==0x00b7 || ch==0x3000) return false;
+    if(ch>=0x2000 && ch<=0x206f) return false;
+    if(ch>=0x3001 && ch<=0x303f) return false;
+    if((ch>=0xff01 && ch<=0xff0f) || (ch>=0xff1a && ch<=0xff20) || (ch>=0xff3b && ch<=0xff40) || (ch>=0xff5b && ch<=0xff65)) return false;
+    return true;
+}
+inline bool is_search_space(wchar_t ch) { return ch==L' ' || ch==L'\t'; }
 inline std::vector<text_match> search_matches(const std::wstring& text,const std::vector<std::wstring>& terms) {
     std::vector<text_match> matches;
+    const bool multi=terms.size()>1;
     for(size_t i=0;i<text.size();) {
         size_t length=0;
-        for(const auto& term:terms) if(!term.empty() && term.size()<=text.size()-i &&
-            equal_search_text(text.data()+i,term.data(),term.size())) length=std::max(length,term.size());
+        for(const auto& term:terms) {
+            if(term.empty() || term.size()>text.size()-i) continue;
+            // In multi-term queries, single ASCII letters/digits (e.g. "A", "B", "I")
+            // must match whole words rather than substrings inside unrelated words.
+            if(multi && term.size()==1 && is_ascii_alnum(term[0])) {
+                if((i>0 && is_ascii_alnum(text[i-1])) || (i+1<text.size() && is_ascii_alnum(text[i+1]))) continue;
+            }
+            if(equal_search_text(text.data()+i,term.data(),term.size())) length=std::max(length,term.size());
+        }
         if(length) { matches.push_back({i,length}); i+=length; } else ++i;
+    }
+    if(multi && matches.size()>1) {
+        // Keep multi-word matches highlighted continuously across spaces.
+        std::vector<text_match> merged;
+        merged.reserve(matches.size());
+        merged.push_back(matches.front());
+        for(size_t k=1;k<matches.size();++k) {
+            auto& prev=merged.back();
+            const size_t gap_start=prev.start+prev.length, gap_end=matches[k].start;
+            bool spaces_only=gap_end>=gap_start;
+            for(size_t p=gap_start;p<gap_end && spaces_only;++p) if(!is_search_space(text[p])) spaces_only=false;
+            if(spaces_only) prev.length=matches[k].start+matches[k].length-prev.start;
+            else merged.push_back(matches[k]);
+        }
+        return merged;
     }
     return matches;
 }
@@ -89,20 +124,43 @@ inline bool search_prefix(const std::wstring& text,const std::wstring& prefix) {
 // Only highlight literal free-text queries. The SDK owns the full query grammar;
 // guessing positive operands in NOT/OR/title-format expressions is misleading.
 inline std::vector<std::wstring> literal_search_terms(const std::wstring& query) {
-    std::vector<std::wstring> terms;
+    struct token { std::wstring text; bool quoted=false, has_alnum=false; };
+    std::vector<token> raw;
+    bool has_quoted=false, has_any_alnum=false;
     for(size_t i=0;i<query.size();) {
-        if(query[i]==L' ' || query[i]==L'\t') { ++i; continue; }
+        if(is_search_space(query[i])) { ++i; continue; }
         std::wstring word; bool quoted=query[i]==L'"';
         if(quoted) {
+            has_quoted=true;
             ++i; while(i<query.size() && query[i]!=L'"') word+=query[i++];
             if(i==query.size()) return {}; ++i;
         } else {
-            while(i<query.size() && query[i]!=L' ' && query[i]!=L'\t') word+=query[i++];
+            while(i<query.size() && !is_search_space(query[i])) word+=query[i++];
             if(word.find_first_of(L"()%$\"\r\n")!=std::wstring::npos) return {};
             for(const auto* op:{L"AND",L"OR",L"NOT",L"IS",L"HAS",L"GREATER",L"LESS",L"EQUAL",L"PRESENT",L"MISSING",L"BEFORE",L"AFTER",L"SINCE",L"DURING",L"ALL"})
                 if(word==op) return {};
         }
-        if(!word.empty()) terms.push_back(std::move(word));
+        if(!word.empty()) {
+            const bool alnum=std::any_of(word.begin(),word.end(),is_search_alnum);
+            if(alnum) has_any_alnum=true;
+            raw.push_back({std::move(word),quoted,alnum});
+        }
+    }
+    std::vector<std::wstring> terms;
+    // Include the full trimmed query first when unquoted and multi-token so full
+    // matches (including separators like " - ") highlight continuously.
+    if(!has_quoted && raw.size()>1) {
+        size_t first=0, last=query.size();
+        while(first<last && is_search_space(query[first])) ++first;
+        while(last>first && is_search_space(query[last-1])) --last;
+        if(last>first) terms.push_back(query.substr(first,last-first));
+    }
+    for(auto& item:raw) {
+        // Standalone punctuation tokens (e.g. "-" surrounded by spaces) are
+        // separators, not independent highlight targets, unless the query has
+        // no alphanumeric tokens or the punctuation was explicitly quoted.
+        if(!item.quoted && !item.has_alnum && has_any_alnum) continue;
+        terms.push_back(std::move(item.text));
     }
     return terms;
 }

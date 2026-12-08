@@ -15,7 +15,7 @@ class scrollbar_control {
     scrollbar_part hover_=scrollbar_part::none;
     COLORREF background_=0,foreground_=0,accent_=0;
     int inset_=0, line_=1, pointer_=-1;
-    bool enabled_=true, repeat_=false;
+    bool enabled_=true, repeat_=false, thick_strokes_=false;
     std::function<void(double)> changed_;
     std::function<void()> show_playing_;
     std::function<bool(HDC,const RECT&)> paint_background_;
@@ -48,12 +48,13 @@ class scrollbar_control {
         RECT thumb{1,model_.thumb_top(),std::max(1,model_.width-1),model_.thumb_top()+model_.thumb_length()};
         fill(thumb,scrollbar_part::thumb,true);
         // Arrows take 65% of the foreground (166/255), the panel's other
-        // icons' ink; disabled ones 60/255.
+        // icons' ink; disabled ones 60/255. Stroke follows the shared icon-weight rule.
+        const double stroke=scrollbar_glyph_weight(model_.width,thick_strokes_);
         for(int direction:{-1,1}) {
             const RECT r=direction<0?up:down;
             const int radius=std::max(0,std::min(model_.width/4,model_.arrow/4));
             if(radius>0) draw_smooth_chevron(dc,model_.width/2,(r.top+r.bottom)/2,radius,
-                std::max(2,model_.width/8),direction>0,blend(background_,foreground_,enabled_?166:60));
+                stroke,direction>0,blend(background_,foreground_,enabled_?166:60));
         }
     }
     void pointer(POINT point) {
@@ -154,6 +155,9 @@ public:
     void enable(bool enabled) { if(enabled_!=enabled) { enabled_=enabled; if(!enabled) cancel(); invalidate(); } }
     void colors(COLORREF background,COLORREF foreground,COLORREF accent) {
         background_=background; foreground_=foreground; accent_=accent; invalidate();
+    }
+    void icon_weight(bool thick) {
+        if(thick_strokes_!=thick) { thick_strokes_=thick; invalidate(); }
     }
     void position(double target) {
         const auto old=model_.thumb_top(); const auto previous=hover_;

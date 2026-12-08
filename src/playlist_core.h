@@ -75,6 +75,7 @@ struct core_settings {
     bool tooltips = false, selected_tooltips = true, truncated_tooltips = false;
     bool show_column_lock_indicator = true;
     unsigned column_lock_indicator_style = 0; // 0: horizontal dot (·), 1: upper-right asterisk (*).
+    bool thick_icon_strokes = false; // false: Normal (14px nominal, 2px at 150%); true: Thick (16px nominal, 2.5px at 150%).
     bool hide_tab_close = true; // Keep the playing-playlist speaker visible.
     bool tab_highlight_text = false, tab_underline = true, tab_separators = true;
     bool tab_color_emoji = true;

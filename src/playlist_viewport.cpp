@@ -1410,7 +1410,8 @@ class viewport {
     void draw_drop_marker(HDC dc) {
         if(drop_slot_<0) return;
         const auto bounds=body();
-        const int y=std::clamp(int(style_.header_height+group_layout_.top(size_t(drop_slot_))-scroll_.displayed),int(bounds.top),std::max(int(bounds.top),int(bounds.bottom)-2));
+        const double scroll_y=std::floor(scroll_.displayed+.5);
+        const int y=std::clamp(int(style_.header_height+group_layout_.top(size_t(drop_slot_))-scroll_y),int(bounds.top),std::max(int(bounds.top),int(bounds.bottom)-2));
         RECT line{bounds.left,y,bounds.right,y+std::max(2,style_.padding/2)};
         if(dc) { SetDCBrushColor(dc,style_.selection); FillRect(dc,&line,static_cast<HBRUSH>(GetStockObject(DC_BRUSH))); }
         else { brush_->SetColor(color(style_.selection)); target_->FillRectangle(D2D1::RectF(float(line.left),float(line.top),float(line.right),float(line.bottom)),brush_.Get()); }
@@ -1461,7 +1462,8 @@ class viewport {
         const auto bounds=body(); if(bounds.bottom<=bounds.top || bounds.right<=0) return;
         wallpaper_={}; notify(&wallpaper_.hdr,viewport_background);
         if(!wallpaper_.pixels) background_bitmap_={};
-        const auto columns=geometry(); const auto range=group_layout_.visible(scroll_.displayed,page());
+        const auto columns=geometry(); const double scroll_y=std::floor(scroll_.displayed+.5);
+        const auto range=group_layout_.visible(scroll_y,page());
         const int first=static_cast<int>(range.first),end=static_cast<int>(range.second); prune_cache(static_cast<int>(std::lower_bound(group_layout_.track_slots.begin(),group_layout_.track_slots.end(),range.first)-group_layout_.track_slots.begin()),
             static_cast<int>(std::lower_bound(group_layout_.track_slots.begin(),group_layout_.track_slots.end(),range.second)-group_layout_.track_slots.begin())); playback_clock();
         const bool fresh=!target_; bool drawn=!print_dc && resources();
@@ -1474,8 +1476,11 @@ class viewport {
             const bool wallpaper=draw_wallpaper(nullptr,bounds);
             for(int visual=first;visual<end;++visual) {
                 const auto& entry=group_layout_.slots[visual]; const int row=entry.track;
-                const float y=float(style_.header_height+group_layout_.top(size_t(visual))-scroll_.displayed);
-                if(row<0) { if(entry.line==0 || (entry.line>0 && visual==first)) draw_group(entry.group,float(style_.header_height+group_layout_.top(size_t(visual-entry.line))-scroll_.displayed),nullptr); continue; }
+                // Keep track rows, extra-line text, and group headers on one
+                // shared physical-pixel grid so smooth scrolling never shimmers
+                // or jumps text within rows.
+                const float y=float(style_.header_height+group_layout_.top(size_t(visual))-scroll_y);
+                if(row<0) { if(entry.line==0 || (entry.line>0 && visual==first)) draw_group(entry.group,float(style_.header_height+group_layout_.top(size_t(visual-entry.line))-scroll_y),nullptr); continue; }
                 if(y+style_.row_height<=dirty.top || y>=dirty.bottom) continue;
                 const auto info=row_info(row); const auto background=row_background(row,info),foreground=row_text(row,background,info);
                 if(!wallpaper) { brush_->SetColor(color(background)); target_->FillRectangle(D2D1::RectF(0,y,float(bounds.right),y+style_.row_height),brush_.Get()); }
@@ -1524,8 +1529,10 @@ class viewport {
             const bool wallpaper=draw_wallpaper(out,bounds);
             for(int visual=first;visual<end;++visual) {
                 const auto& entry=group_layout_.slots[visual]; const int row=entry.track;
-                if(row<0) { if(entry.line==0 || (entry.line>0 && visual==first)) draw_group(entry.group,float(style_.header_height+group_layout_.top(size_t(visual-entry.line))-scroll_.displayed),out); continue; }
-                auto rect=row_rect(row); const auto info=row_info(row); const auto background=row_background(row,info),foreground=row_text(row,background,info);
+                if(row<0) { if(entry.line==0 || (entry.line>0 && visual==first)) draw_group(entry.group,float(style_.header_height+group_layout_.top(size_t(visual-entry.line))-scroll_y),out); continue; }
+                const LONG row_top=LONG(std::floor(style_.header_height+group_layout_.top(size_t(visual))-scroll_y+.5));
+                RECT rect{bounds.left,row_top,bounds.right,row_top+style_.row_height};
+                const auto info=row_info(row); const auto background=row_background(row,info),foreground=row_text(row,background,info);
                 if(!wallpaper) fill(rect,background);
                 else if(selected_[row]) tint(out,rect,selection_color(info),wallpaper_selection_alpha());
                 else if(striped(info)) tint(out,rect,style_.alternate,31);
@@ -1602,8 +1609,9 @@ class viewport {
             index<groups_.size() && group_layout_.group_slots[index]<end;++index) {
             const auto& group=groups_[index];
             if(group.artwork_in_header || group.collapsed) continue;
-            const float y=float(style_.header_height+group_layout_.top(group_layout_.group_slots[index]+style_.group_header_rows)-scroll_.displayed);
-            const float bottom=float(style_.header_height+group_layout_.top(group_layout_.group_ends[index])-scroll_.displayed);
+            const double scroll_y=std::floor(scroll_.displayed+.5);
+            const float y=float(style_.header_height+group_layout_.top(group_layout_.group_slots[index]+style_.group_header_rows)-scroll_y);
+            const float bottom=float(style_.header_height+group_layout_.top(group_layout_.group_ends[index])-scroll_y);
             if(bottom<=bounds.top || y>=bounds.bottom) continue;
             for(int kind=0;kind<2;++kind) {
                 if(kind==0?!group.cover:!group.artist_art) continue;
@@ -2126,7 +2134,7 @@ class viewport {
             // place when track rows and header lines change height.
             const auto target=anchor_at(scroll_.target), shown=anchor_at(scroll_.displayed);
             default_cover_pixels_.reset(); artist_placeholder_pixels_.reset(); // Placeholders follow the colors.
-            style_=next; scrollbar_.colors(style_.row,style_.text,style_.selection); reset_text(); reset_group_fonts();
+            style_=next; scrollbar_.colors(style_.row,style_.text,style_.selection); scrollbar_.icon_weight(style_.thick_icon_strokes); reset_text(); reset_group_fonts();
             group_layout_.measure(style_.row_height,line_height());
             if(group_height_changed) rebuild_group_layout(true);
             layout();

@@ -24,6 +24,7 @@ struct viewport_style {
     int cover_margin=4;
     bool show_scrollbar=true;
     unsigned scrollbar_dpi=96;
+    bool thick_icon_strokes=false;
     bool rating_dots=false;
     int rating_pitch=18;
     float rating_shadow_offset=.5f; // Physical pixels; quarter-pixel precision.

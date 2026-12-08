@@ -27,11 +27,16 @@ inline bool near_segment(double x,double y,icon_point a,icon_point b,double half
     const double t=length>0?std::clamp(((x-a.x)*dx+(y-a.y)*dy)/length,0.0,1.0):0.0;
     const double ex=x-a.x-t*dx,ey=y-a.y-t*dy; return ex*ex+ey*ey<=half*half;
 }
-// One weight for every stroked glyph (+, ◎, the sort arrows, the view and
-// Sort icons, search/clear and the list chevron): 3/32 of the glyph box,
-// rounded to half pixels, so a 16px icon uses 1.5px at 100%, 2px at 125%
-// (20px), 2.5px at 150% (24px) and 3px at 200% (32px).
+// One weight for every stroked control glyph (+, ◎, the sort arrows, the view
+// and Sort icons, the dropdown/list chevrons): 3/32 of the nominal glyph box,
+// rounded to half pixels. Normal uses a 14px nominal box (1.5 / 1.5 / 2.0 / 2.5px
+// at 100 / 125 / 150 / 200%); Thick uses 16px (1.5 / 2.0 / 2.5 / 3.0px).
 inline double glyph_weight(int size) { return std::max(1,(6*std::max(0,size)+16)/32)/2.0; }
+// Scrollbar arrows derive their weight from the bar width (17px at 96 DPI) with
+// the same Normal (14/17) and Thick (16/17) ratios.
+inline double scrollbar_glyph_weight(int width,bool thick) {
+    return glyph_weight(int(std::lround(std::max(0,width)*(thick?16.0:14.0)/17.0)));
+}
 // Search and clear share one antialiased button face at the shared weight.
 // The ✕ spans 0.22 to 0.78 of the box (9px of 16, about Material's close).
 inline std::shared_ptr<cover_pixels> search_action_icon(unsigned size,uint32_t color,bool clear,double stroke) {
