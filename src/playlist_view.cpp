@@ -6,8 +6,10 @@
 #include <uxtheme.h>
 #include <windowsx.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <string>
 #include <vector>
@@ -47,6 +49,7 @@ constexpr UINT refresh_message = WM_APP + 71;
 constexpr UINT search_timer = 1, incremental_timer = 6;
 constexpr UINT wallpaper_timer = 8, parent_timer = 9, parent_repaint_message = WM_APP + 76;
 constexpr UINT rename_message = WM_APP + 77; // An inline tab rename lost focus.
+constexpr UINT cover_ready_message = WM_APP + 78; // Completed async cover batch.
 constexpr UINT state_timer = 3, state_message = WM_APP + 74;
 constexpr UINT header_divider_timer = 10; // The column header's hover delay.
 // The status bar shows the zoom until it has not changed for this long.
@@ -310,14 +313,12 @@ void load_core_page(HWND wnd,const modern_playlist::core_settings& settings) {
     CheckDlgButton(wnd,IDC_TOOLTIPS,settings.tooltips && !settings.truncated_tooltips?BST_CHECKED:BST_UNCHECKED);
     SendDlgItemMessageW(wnd,IDC_SELECTED_TOOLTIPS,CB_SETCURSEL,settings.selected_tooltips?1:0,0);
     const bool track_tips=!settings.truncated_tooltips && settings.tooltips;
-    EnableWindow(GetDlgItem(wnd,IDC_TOOLTIPS),!settings.truncated_tooltips);
     EnableWindow(GetDlgItem(wnd,IDC_SELECTED_TOOLTIPS),track_tips);
     SetDlgItemTextW(wnd,IDC_TOOLTIP_PATTERN,wide(edit_newlines(settings.tooltip_pattern).c_str()).c_str());
 }
 void update_tooltip_controls(HWND wnd) {
     const bool truncated=IsDlgButtonChecked(wnd,IDC_TRUNCATED_TOOLTIPS)==BST_CHECKED;
     const bool track_tips=!truncated && IsDlgButtonChecked(wnd,IDC_TOOLTIPS)==BST_CHECKED;
-    EnableWindow(GetDlgItem(wnd,IDC_TOOLTIPS),!truncated);
     EnableWindow(GetDlgItem(wnd,IDC_SELECTED_TOOLTIPS),track_tips);
 }
 INT_PTR CALLBACK core_dialog(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) {
@@ -337,6 +338,8 @@ INT_PTR CALLBACK core_dialog(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) {
     if (msg==WM_COMMAND && (LOWORD(wp)==IDC_TOOLTIPS || LOWORD(wp)==IDC_TRUNCATED_TOOLTIPS)) {
         if (LOWORD(wp)==IDC_TRUNCATED_TOOLTIPS && IsDlgButtonChecked(wnd,IDC_TRUNCATED_TOOLTIPS)==BST_CHECKED)
             CheckDlgButton(wnd,IDC_TOOLTIPS,BST_UNCHECKED);
+        else if (LOWORD(wp)==IDC_TOOLTIPS && IsDlgButtonChecked(wnd,IDC_TOOLTIPS)==BST_CHECKED)
+            CheckDlgButton(wnd,IDC_TRUNCATED_TOOLTIPS,BST_UNCHECKED);
         update_tooltip_controls(wnd);
         return TRUE;
     }
@@ -403,6 +406,7 @@ void update_artwork_controls(HWND wnd) {
 }
 void load_artwork_page(HWND wnd,const modern_playlist::artwork_settings& settings) {
     CheckDlgButton(wnd,IDC_ART_ASPECT,settings.aspect?BST_CHECKED:BST_UNCHECKED);
+    CheckDlgButton(wnd,IDC_ART_STUB,settings.use_stub?BST_CHECKED:BST_UNCHECKED);
     SetDlgItemInt(wnd,IDC_ART_MARGIN,settings.margin,FALSE);
     SetDlgItemInt(wnd,IDC_ART_OPACITY,settings.opacity,FALSE); SetDlgItemInt(wnd,IDC_ART_BLUR,settings.blur,FALSE);
     SetDlgItemInt(wnd,IDC_ART_DIMMING,settings.dimming,FALSE);
@@ -437,6 +441,7 @@ INT_PTR CALLBACK artwork_dialog(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) {
         if(LOWORD(wp)==IDOK) {
             auto next=*settings; BOOL a=FALSE,b=FALSE,c=FALSE,d=FALSE;
             next.aspect=IsDlgButtonChecked(wnd,IDC_ART_ASPECT)==BST_CHECKED;
+            next.use_stub=IsDlgButtonChecked(wnd,IDC_ART_STUB)==BST_CHECKED;
             next.artist=false;
             next.margin=GetDlgItemInt(wnd,IDC_ART_MARGIN,&a,FALSE);
             next.opacity=GetDlgItemInt(wnd,IDC_ART_OPACITY,&b,FALSE); next.blur=GetDlgItemInt(wnd,IDC_ART_BLUR,&c,FALSE);
@@ -1605,10 +1610,29 @@ private:
     bool apply_filter_next_=true;
     unsigned group_base_pattern_=0;
     modern_playlist::artwork_cache covers_;
-    std::future<std::shared_ptr<modern_playlist::cover_pixels>> cover_job_;
-    std::string cover_job_key_;
+    struct completed_cover {
+        std::string key;
+        size_t epoch=0;
+        std::shared_ptr<modern_playlist::cover_pixels> pixels;
+    };
+    struct cover_loader_state {
+        std::mutex mutex;
+        std::vector<completed_cover> completed;
+        std::set<std::pair<size_t,std::string>> in_flight;
+        size_t active_jobs=0;
+        bool notify_posted=false;
+        std::atomic<bool> alive{true};
+        std::atomic<size_t> disk_writes{0};
+        std::atomic<bool> prune_running{false};
+        HWND notify_hwnd=nullptr;
+    };
+    static constexpr size_t max_cover_jobs=4;
+    std::shared_ptr<cover_loader_state> cover_loader_=std::make_shared<cover_loader_state>();
+    std::vector<std::future<void>> cover_jobs_;
+    std::wstring disk_cache_dir_;
+    bool disk_cache_dir_resolved_=false;
     modern_playlist::artwork_settings artwork_;
-    size_t artwork_epoch_=0, cover_job_epoch_=0, wallpaper_job_epoch_=0;
+    size_t artwork_epoch_=0, wallpaper_job_epoch_=0;
     std::future<std::shared_ptr<modern_playlist::cover_pixels>> wallpaper_job_;
     std::shared_ptr<modern_playlist::cover_pixels> wallpaper_, surface_;
     std::string wallpaper_key_, wallpaper_job_key_;
@@ -1633,8 +1657,45 @@ private:
         // Preserve the source/options while hiding the background, and reject stale jobs.
         refresh_artwork(false,false);
     }
-    void refresh_artwork(bool retain_background=false,bool clear_covers=true) {
+    std::wstring disk_cover_cache_dir() {
+        if(disk_cache_dir_resolved_) return disk_cache_dir_;
+        disk_cache_dir_resolved_=true;
+        const char* profile_raw=core_api::get_profile_path();
+        if(!profile_raw || !*profile_raw) return {};
+        std::wstring profile_dir;
+        try {
+            pfc::string8 profile_native;
+            if(filesystem::g_get_native_path(profile_raw,profile_native,cover_abort_)) profile_dir=wide(profile_native.c_str());
+        } catch(...) {}
+        if(profile_dir.empty()) {
+            std::string raw(profile_raw);
+            if(raw.rfind("file://",0)==0) raw.erase(0,7);
+            profile_dir=wide(raw.c_str());
+        }
+        while(!profile_dir.empty() && (profile_dir.back()==L'\\' || profile_dir.back()==L'/')) profile_dir.pop_back();
+        if(!profile_dir.empty()) disk_cache_dir_=profile_dir+L"\\foo_modernplaylist\\cover_cache";
+        return disk_cache_dir_;
+    }
+    void prune_finished_cover_jobs() {
+        cover_jobs_.erase(std::remove_if(cover_jobs_.begin(),cover_jobs_.end(),[](std::future<void>& f) {
+            return !f.valid() || f.wait_for(std::chrono::milliseconds(0))==std::future_status::ready;
+        }),cover_jobs_.end());
+    }
+    void refresh_artwork(bool retain_background=false,bool clear_covers=true,bool clear_disk=false) {
         ++artwork_epoch_; if(clear_covers) covers_.clear();
+        if(clear_disk && !destroying_) {
+            const auto dir=disk_cover_cache_dir();
+            if(!dir.empty()) {
+                const std::wstring old_dir=dir+L".old."+std::to_wstring(GetTickCount64());
+                if(MoveFileW(dir.c_str(),old_dir.c_str())) {
+                    auto* abort=&cover_abort_;
+                    prune_finished_cover_jobs();
+                    cover_jobs_.push_back(std::async(std::launch::async,[old_dir,abort] {
+                        modern_playlist::remove_disk_cache_dir(old_dir,*abort);
+                    }));
+                }
+            }
+        }
         if(!retain_background) { wallpaper_.reset(); forget_parent_capture(); }
         wallpaper_known_=false;
         clear_surface(); invalidate_all();
@@ -1753,8 +1814,14 @@ private:
         cancel_header_drag();
         stop_track_drop();
         if(manager_accessible_) manager_accessible_->disconnect();
+        cover_loader_->alive.store(false,std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(cover_loader_->mutex);
+            cover_loader_->notify_hwnd=nullptr;
+        }
         cover_abort_.abort();
-        if(cover_job_.valid()) cover_job_.wait();
+        for(auto& job:cover_jobs_) if(job.valid()) job.wait();
+        cover_jobs_.clear();
         if(wallpaper_job_.valid()) wallpaper_job_.wait();
         if(hwnd_) { KillTimer(hwnd_,4); KillTimer(hwnd_,wallpaper_timer); KillTimer(hwnd_,parent_timer); KillTimer(hwnd_,5); KillTimer(hwnd_,incremental_timer); KillTimer(hwnd_,header_divider_timer); KillTimer(hwnd_,zoom_indicator_timer); KillTimer(hwnd_,status_notice_timer); }
         queue_windows.erase(std::remove(queue_windows.begin(),queue_windows.end(),hwnd_),queue_windows.end());
@@ -2238,9 +2305,18 @@ private:
         if(thick>1) throw std::runtime_error("Invalid icon stroke weight");
         core.thick_icon_strokes=thick!=0;
     }
+    static void write_v40_settings(ui_element_config_builder& b,const modern_playlist::artwork_settings& artwork) {
+        b << t_uint32(artwork.use_stub);
+    }
+    static void read_v40_settings(ui_element_config_parser& p,t_uint32 version,modern_playlist::artwork_settings& artwork) {
+        if(version<40) { artwork.use_stub=false; return; }
+        t_uint32 stub=0; p >> stub;
+        if(stub>1) throw std::runtime_error("Invalid stub image setting");
+        artwork.use_stub=stub!=0;
+    }
     static ui_element_config::ptr write_state(const panel_state& s) {
         ui_element_config_builder b;
-        b << t_uint32(39);
+        b << t_uint32(40);
         write_columns(b,s.columns);
         b << t_uint32(s.show_tabs) << t_uint32(0) << t_uint32(1);
         b << t_uint32(s.zoom_percent);
@@ -2271,13 +2347,14 @@ private:
         write_group_third_line_fonts(b,s.groups);
         write_v38_settings(b,s.columns,s.core);
         write_v39_settings(b,s.core);
+        write_v40_settings(b,s.artwork);
         return b.finish(element_id);
     }
     // Parse a saved panel (or an imported settings file). Throws on invalid data.
     static panel_state read_state(ui_element_config::ptr config) {
         panel_state s;
         ui_element_config_parser p(config); t_uint32 version; p >> version;
-        if (version < 1 || version > 39) throw std::runtime_error("Invalid column configuration");
+        if (version < 1 || version > 40) throw std::runtime_error("Invalid column configuration");
         auto loaded=read_columns(p,version);
         t_uint32 tabs=0, fit=1;
         if (version >= 2) p >> tabs;
@@ -2342,6 +2419,7 @@ private:
         read_group_third_line_fonts(p,version,s.groups);
         read_v38_settings(p,version,loaded,core);
         read_v39_settings(p,version,core);
+        read_v40_settings(p,version,s.artwork);
         // Version 34 shows the track count and length through format fields.
         if(version>=9 && version<34) modern_playlist::migrate_group_summary(s.groups,version>=33);
         if(version<15) core.tooltips=false;
@@ -3250,9 +3328,9 @@ private:
         if(!show_header_ && !IsRectEmpty(&search_row_rect_) && search_row_rect_.bottom>search_row_rect_.top) {
             const RECT divider{search_row_rect_.left,search_row_rect_.bottom-1,search_row_rect_.right,search_row_rect_.bottom};
             if(artwork_.region==0 && background_surface()!=nullptr)
-                modern_playlist::tint_artwork_gdi(dc,divider,pal.text,64);
+                modern_playlist::tint_artwork_gdi(dc,divider,pal.text,32);
             else
-                fill(dc,divider,pal.divider);
+                fill(dc,divider,blend(pal.search_bg,pal.text,12));
         }
         if(dc==buffer) { BitBlt(paint,dirty.left,dirty.top,width,height,buffer,dirty.left,dirty.top,SRCCOPY); SelectObject(buffer,old_bitmap); }
         if(bitmap) DeleteObject(bitmap); if(buffer) DeleteDC(buffer);
@@ -4002,7 +4080,7 @@ private:
         m.pad_y=scale(4);
         m.row_h=std::max(scale(26),search_line_pixels_+scale(8));
         m.sep_h=std::max(5,scale(9));
-        m.close_w=std::max(scale(22),m.row_h-scale(4));
+        m.close_w=std::max(scale(16),std::min(scale(18),m.row_h-scale(8)));
         const int max_w=std::max(scale(200),std::min(int(work.right-work.left)-scale(16),scale(420)));
         int content_w=scale(200);
         if(HDC dc=GetDC(hwnd_)) {
@@ -4016,7 +4094,7 @@ private:
             content_w=std::max(content_w,text_w(L"Clear history")+2*m.pad_x);
             for(size_t i=0;i<search_history_items_.size() && i<modern_playlist::max_search_history;++i) {
                 const auto label=wide(search_history_items_[i].c_str());
-                content_w=std::max(content_w,m.pad_x+text_w(label)+scale(8)+m.close_w+scale(4));
+                content_w=std::max(content_w,m.pad_x+text_w(label)+scale(8)+m.close_w+scale(6));
             }
             SelectObject(dc,old);
             ReleaseDC(hwnd_,dc);
@@ -4031,7 +4109,8 @@ private:
         if(!search_history_items_.empty()) {
             for(size_t i=0;i<search_history_items_.size() && i<modern_playlist::max_search_history;++i) {
                 RECT r{left,y,right,y+m.row_h};
-                RECT close_r{right-scale(4)-m.close_w,y+scale(2),right-scale(4),y+m.row_h-scale(2)};
+                const int close_top=y+(m.row_h-m.close_w)/2;
+                RECT close_r{right-scale(6)-m.close_w,close_top,right-scale(6),close_top+m.close_w};
                 m.rows.push_back({r,close_r,true,true,i});
                 y+=m.row_h;
             }
@@ -4085,7 +4164,7 @@ private:
         }
         SetBkMode(dc,TRANSPARENT);
         SelectObject(dc,default_font_);
-        const int close_icon_sz=std::max(8,std::min(scale(14),m.close_w-scale(6)));
+        const int close_icon_sz=std::max(8,std::min(scale(14),m.close_w-scale(4)));
         const auto close_icon=modern_playlist::search_action_icon(unsigned(close_icon_sz),pal.muted,true,modern_playlist::glyph_weight(close_icon_sz));
         for(size_t i=0;i<m.rows.size();++i) {
             const auto& row=m.rows[i];
@@ -4093,7 +4172,7 @@ private:
             if(hovered) modern_playlist::tint_artwork_gdi(dc,row.row,pal.text,18);
             RECT text_r=row.row;
             text_r.left+=m.pad_x;
-            text_r.right-=row.is_history?(m.close_w+scale(10)):m.pad_x;
+            text_r.right-=row.is_history?(m.close_w+scale(12)):m.pad_x;
             std::wstring label;
             if(i==0) label=L"Query syntax help";
             else if(row.is_history && row.history_index<search_history_items_.size()) label=wide(search_history_items_[row.history_index].c_str());
@@ -4422,15 +4501,18 @@ private:
         const int pad_x=std::max(4,scale(6)), pad_y=std::max(2,scale(3));
         int width=std::max(1,int(tip_measured.cx))+2*pad_x+2;
         int height=std::max(1,int(tip_measured.cy))+2*pad_y+2;
-        int x=int(pt.x)+12, y=int(pt.y)+20;
+        RECT anchor_screen=text_box;
+        MapWindowPoints(header_,nullptr,reinterpret_cast<POINT*>(&anchor_screen),2);
+        const int gap=scale(10);
+        int x=int(anchor_screen.left), y=int(anchor_screen.bottom)+gap;
         MONITORINFO monitor{sizeof(monitor)};
-        if(GetMonitorInfoW(MonitorFromPoint(pt,MONITOR_DEFAULTTONEAREST),&monitor)) {
+        if(GetMonitorInfoW(MonitorFromRect(&anchor_screen,MONITOR_DEFAULTTONEAREST),&monitor)) {
             const auto& work=monitor.rcWork;
             width=std::min(int(work.right-work.left),width);
             height=std::min(int(work.bottom-work.top),height);
             x=std::clamp(x,int(work.left),std::max(int(work.left),int(work.right)-width));
-            const int below_y=int(pt.y)+20;
-            const int above_y=int(pt.y)-height-4;
+            const int below_y=int(anchor_screen.bottom)+gap;
+            const int above_y=int(anchor_screen.top)-height-gap;
             y=below_y+height<=int(work.bottom)
                 ? below_y
                 : std::clamp(above_y,int(work.top),std::max(int(work.top),int(work.bottom)-height));
@@ -4805,8 +4887,10 @@ private:
     // description, from the drop target the pointer is now over, resizes it.
     void move_drag_badge() {
         if(!drag_badge_ || destroying_) return;
-        if(!(drag_badge_drop_==drop_description_)) {
-            drag_badge_drop_=drop_description_;
+        const auto resolved=modern_playlist::resolve_drag_description(
+            drop_description_,drag_source_?unsigned(drag_source_->effect()):0U);
+        if(!(drag_badge_drop_==resolved)) {
+            drag_badge_drop_=resolved;
             const auto size=layout_drag_badge().size;
             SetWindowPos(drag_badge_,nullptr,0,0,size.cx,size.cy,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
             InvalidateRect(drag_badge_,nullptr,FALSE);
@@ -5700,7 +5784,7 @@ private:
             return;
         }
         if (command==7) { core_.extra_line=!core_.extra_line; theme(); layout(); return; }
-        if (command==16) { refresh_artwork(); return; }
+        if (command==16) { refresh_artwork(false,true,true); return; }
         if (command==8) { edit_core_settings(); return; }
         if (command==15) { edit_core_settings(1,ctx.clicked_column); return; }
         if (command==9) { show_now_playing(true); return; }
@@ -6206,7 +6290,7 @@ private:
                 const bool control=(GetKeyState(VK_CONTROL)&0x8000)!=0;
                 const bool ctrl=control && !shift && !alt;
                 if(plain_tab) { if(!(lp&(LPARAM(1)<<30))) self->toggle_tabs(); return 0; }
-                if(!control && !shift && !alt && wp==VK_F5) { self->refresh_artwork(); return 0; }
+                if(!control && !shift && !alt && wp==VK_F5) { self->refresh_artwork(false,true,true); return 0; }
                 if(!control && !shift && !alt && wp==VK_F2 && wnd!=self->search_ && wnd!=self->search_field_ && wnd!=self->search_scope_ &&
                     wnd!=self->ungrouped_view_ && wnd!=self->grouped_view_ && wnd!=self->sort_tracks_) {
                     self->rename_playlist(playlist_manager::get()->get_active_playlist()); return 0;
@@ -6717,6 +6801,7 @@ private:
             return 0;
         case state_message: SetTimer(hwnd_,state_timer,1,nullptr); return 0;
         case rename_message: if(rename_edit_ && reinterpret_cast<HWND>(wp)==rename_edit_ && GetFocus()!=rename_edit_) end_rename(true); return 0;
+        case cover_ready_message: finish_cover(); return 0;
         case WM_TIMER:
             if(wp==7) { drop_targets_.tick(); return 0; } if(wp==incremental_timer) {
             if(incremental_.expired(GetTickCount64())) clear_incremental(); return 0;
@@ -6777,13 +6862,13 @@ private:
                 if(h->code==modern_playlist::viewport_group_cover) {
                     auto& request=*reinterpret_cast<modern_playlist::viewport_group_request*>(lp);
                     if(!pending_ && request.group>=0 && size_t(request.group)<group_members_.size())
-                        request.pixels=group_cover(group_members_[request.group].front(),request.load,request.artist);
+                        request.pixels=group_cover(group_members_[request.group].front(),request.load,request.artist,request.size);
                     return 0;
                 }
                 if(h->code==modern_playlist::viewport_row_cover) {
                     auto& request=*reinterpret_cast<modern_playlist::viewport_cover_request*>(lp);
                     if(!pending_ && request.row>=0 && size_t(request.row)<rows_.size())
-                        request.pixels=group_cover(rows_[request.row],request.load,request.artist);
+                        request.pixels=group_cover(rows_[request.row],request.load,request.artist,request.size);
                     return 0;
                 }
                 if (h->code==modern_playlist::viewport_row_info) {
@@ -6951,32 +7036,100 @@ private:
             abort.check(); return pixels;
         } catch(...) { return {}; }
     }
-    std::shared_ptr<modern_playlist::cover_pixels> group_cover(t_size track,bool load,bool artist=false) {
+    std::shared_ptr<modern_playlist::cover_pixels> group_cover(t_size track,bool load,bool artist=false,unsigned requested_px=0) {
         if(track>=items_.get_count()) return {};
         const auto handle=items_[track];
-        const std::string key=std::string(artist?"artist:":"cover:")+handle->get_path()+"#"+std::to_string(handle->get_subsong_index());
+        const unsigned bucket=modern_playlist::cover_cache_bucket(requested_px);
+        const std::string base=std::string(artist?"artist:":"cover:")+handle->get_path()+"#"+std::to_string(handle->get_subsong_index());
+        const std::string key=base+"@"+std::to_string(bucket);
         std::shared_ptr<modern_playlist::cover_pixels> cached;
-        if(covers_.lookup(key,cached) && !covers_.stale(key)) return cached;
-        if(load && !cover_job_.valid() && !destroying_) {
-            auto manager=album_art_manager_v2::get(); auto* abort=&cover_abort_;
-            cover_job_key_=key; cover_job_epoch_=artwork_epoch_;
-            cover_job_=std::async(std::launch::async,[handle,manager,abort,artist] { return load_artwork(handle,manager,{},artist,256,0,*abort,true); });
-            SetTimer(hwnd_,4,16,nullptr);
+        const bool found=covers_.lookup(key,cached);
+        const bool is_stale=found && covers_.stale(key);
+        if(found && !is_stale) return cached;
+        // Reuse a higher-resolution cached bucket for the same track when available.
+        if(!found) {
+            for(unsigned higher : {128U,256U}) {
+                if(higher<=bucket) continue;
+                const std::string hi_key=base+"@"+std::to_string(higher);
+                std::shared_ptr<modern_playlist::cover_pixels> hi;
+                if(covers_.lookup(hi_key,hi) && !covers_.stale(hi_key)) return hi;
+            }
+        }
+        if(load && !destroying_) {
+            bool launch=false;
+            const auto epoch=artwork_epoch_;
+            {
+                std::lock_guard<std::mutex> lock(cover_loader_->mutex);
+                const std::pair<size_t,std::string> flight{epoch,key};
+                if(cover_loader_->active_jobs<max_cover_jobs && cover_loader_->in_flight.count(flight)==0) {
+                    cover_loader_->in_flight.insert(flight);
+                    ++cover_loader_->active_jobs;
+                    cover_loader_->notify_hwnd=hwnd_;
+                    launch=true;
+                }
+            }
+            if(launch) {
+                prune_finished_cover_jobs();
+                auto manager=album_art_manager_v2::get(); auto* abort=&cover_abort_;
+                const bool allow_stub=artwork_.use_stub;
+                const std::wstring disk_dir=disk_cover_cache_dir();
+                const uint64_t mtime=uint64_t(handle->get_filetimestamp());
+                const std::string disk_key=key+(allow_stub?":stub":"");
+                auto loader=cover_loader_;
+                cover_jobs_.push_back(std::async(std::launch::async,
+                    [handle,manager,abort,artist,bucket,allow_stub,is_stale,disk_dir,mtime,key,disk_key,epoch,loader] {
+                        std::shared_ptr<modern_playlist::cover_pixels> pixels;
+                        bool hit=false;
+                        if(!is_stale && !disk_dir.empty() && mtime!=0)
+                            hit=modern_playlist::read_disk_cover(disk_dir,disk_key,mtime,pixels);
+                        if(!hit) {
+                            pixels=load_artwork(handle,manager,{},artist,bucket,0,*abort,allow_stub);
+                            if(!abort->is_aborting() && !disk_dir.empty() && mtime!=0) {
+                                modern_playlist::write_disk_cover(disk_dir,disk_key,mtime,pixels);
+                                if((loader->disk_writes.fetch_add(1,std::memory_order_relaxed)+1)%256==0 &&
+                                   !loader->prune_running.exchange(true,std::memory_order_acq_rel)) {
+                                    modern_playlist::prune_disk_cover_cache(disk_dir,*abort);
+                                    loader->prune_running.store(false,std::memory_order_release);
+                                }
+                            }
+                        }
+                        HWND notify=nullptr;
+                        {
+                            std::lock_guard<std::mutex> lock(loader->mutex);
+                            loader->completed.push_back({key,epoch,std::move(pixels)});
+                            loader->in_flight.erase({epoch,key});
+                            if(loader->active_jobs>0) --loader->active_jobs;
+                            if(loader->alive.load(std::memory_order_acquire) && !loader->notify_posted && loader->notify_hwnd) {
+                                loader->notify_posted=true;
+                                notify=loader->notify_hwnd;
+                            }
+                        }
+                        if(notify) PostMessageW(notify,cover_ready_message,0,0);
+                    }));
+            }
         }
         // A stale image stays visible until finish_cover() replaces it; otherwise
         // the viewport draws pending/missing artwork using its current style.
         return cached;
     }
     void finish_cover() {
-        if(!cover_job_.valid()) { KillTimer(hwnd_,4); return; }
-        if(cover_job_.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) return;
-        auto pixels=cover_job_.get(); KillTimer(hwnd_,4);
-        if(cover_job_epoch_==artwork_epoch_) {
-            // A null entry remembers a failed lookup without caching theme-colored pixels.
-            covers_.store(cover_job_key_,std::move(pixels));
+        if(destroying_) return;
+        std::vector<completed_cover> ready;
+        {
+            std::lock_guard<std::mutex> lock(cover_loader_->mutex);
+            ready.swap(cover_loader_->completed);
+            cover_loader_->notify_posted=false;
         }
-        // Artwork completion must not discard text layouts or cancel cell edits.
-        InvalidateRect(list_,nullptr,FALSE);
+        prune_finished_cover_jobs();
+        for(auto& item:ready) {
+            if(item.epoch==artwork_epoch_) {
+                // A null entry remembers a failed lookup without caching theme-colored pixels.
+                covers_.store(item.key,std::move(item.pixels));
+            }
+        }
+        // Repaint whenever a batch completes (including discarded stale-epoch jobs
+        // that freed worker slots) without discarding text layouts or cell edits.
+        if(!ready.empty() && list_) InvalidateRect(list_,nullptr,FALSE);
     }
     void request_wallpaper() {
         if(!artwork_.enabled || artwork_.source==3 || destroying_) return;
@@ -7364,6 +7517,7 @@ private:
             const auto& state=settings.state;
             const auto& artwork=state.artwork;
             const bool reload=artwork_.enabled!=artwork.enabled || artwork_.source!=artwork.source || artwork_.path!=artwork.path || artwork_.blur!=artwork.blur;
+            const bool clear_covers=artwork_.use_stub!=artwork.use_stub;
             // Reset, Import, and the Advanced page's Reset zoom stage a zoom.
             const bool zoomed=(settings.panel_changed || settings.zoom_changed) && state.zoom_percent!=zoom_percent_;
             const int sorted=sort_column_;
@@ -7388,7 +7542,7 @@ private:
                 grouping_.header_rows=state.groups.header_rows; grouping_.fonts=state.groups.fonts;
             }
             compile_columns();
-            if(reload) refresh_artwork(false,false);
+            if(reload || clear_covers) refresh_artwork(!reload,clear_covers);
             // Header items take their scaled widths again at a new zoom.
             if(columns || zoomed) { make_columns(); if(!columns) sort_column_=sorted; }
             theme();
@@ -7487,7 +7641,10 @@ private:
         for(t_size i=0;i<items_.get_count();++i) if(mask[i]) {
             const auto handle=items_[i];
             const auto key=std::string(handle->get_path())+"#"+std::to_string(handle->get_subsong_index());
-            covers_.mark_stale("cover:"+key); covers_.mark_stale("artist:"+key);
+            for(const char* suffix : {"@64","@128","@256"}) {
+                covers_.mark_stale("cover:"+key+suffix);
+                covers_.mark_stale("artist:"+key+suffix);
+            }
         }
         refresh_artwork(true,false);
         // Tag changes can alter filter membership or contiguous album-group parity.

@@ -62,7 +62,7 @@ struct viewport_cell_request {
     uint32_t primary_fields=0, secondary_fields=0;
 };
 inline constexpr UINT viewport_row_cover=0x80001009;
-struct viewport_cover_request { NMHDR hdr{}; int row=-1; bool load=true, artist=false; std::shared_ptr<cover_pixels> pixels; };
+struct viewport_cover_request { NMHDR hdr{}; int row=-1; bool load=true, artist=false; unsigned size=0; std::shared_ptr<cover_pixels> pixels; };
 inline constexpr UINT viewport_special_edit=0x80001007;
 struct viewport_special_request { NMHDR hdr{}; int row=-1, column=-1, value=0; };
 struct viewport_tooltip_request { NMHDR hdr{}; int row = 0; std::wstring text; };
@@ -83,7 +83,7 @@ inline constexpr UINT viewport_group_drag=0x8000100c;
 inline constexpr UINT viewport_group_toggle=0x80001004, viewport_group_cover=0x80001005;
 // viewport_group_toggle sets the group to collapse: the opposite of its state
 // when the double-click began.
-struct viewport_group_request { NMHDR hdr{}; int group=-1; bool load=true; std::shared_ptr<cover_pixels> pixels; bool artist=false, collapse=false; };
+struct viewport_group_request { NMHDR hdr{}; int group=-1; bool load=true; unsigned size=0; std::shared_ptr<cover_pixels> pixels; bool artist=false, collapse=false; };
 struct viewport_search {
     std::vector<std::wstring> terms;
     std::wstring overlay;

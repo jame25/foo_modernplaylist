@@ -27,7 +27,7 @@ class artwork_cache {
     std::set<std::string> stale_;
     size_t bytes_=0, byte_limit_, entry_limit_;
 public:
-    explicit artwork_cache(size_t byte_limit=256U*1024*1024,size_t entry_limit=16384)
+    explicit artwork_cache(size_t byte_limit=256U*1024*1024,size_t entry_limit=32768)
         : byte_limit_(byte_limit),entry_limit_(entry_limit) {}
     size_t size() const { return entries_.size(); }
     size_t bytes() const { return bytes_; }
@@ -74,8 +74,82 @@ public:
     }
     void clear() { entries_.clear(); recent_.clear(); images_.clear(); references_.clear(); stale_.clear(); bytes_=0; }
 };
+// Quantize requested cover draw sizes into three buckets (64, 128, 256) so
+// compact ungrouped row thumbnails use 16x less RAM/disk than 256px covers
+// while column resizes do not thrash the cache.
+inline unsigned cover_cache_bucket(unsigned requested_px) noexcept {
+    if(requested_px==0 || requested_px>128U) return 256U;
+    if(requested_px>64U) return 128U;
+    return 64U;
+}
+inline constexpr uint32_t disk_cover_magic=0x3143504DU; // "MPC1"
+inline constexpr size_t disk_cover_header_bytes=24;
+inline constexpr uint64_t disk_cover_byte_limit=256ULL*1024*1024;
+inline constexpr size_t disk_cover_file_limit=32768;
+// Two independent 64-bit FNV-1a hashes (32 hex chars) for collision-free disk cache filenames.
+inline std::string disk_cover_hash_hex(const std::string& key) {
+    uint64_t h1=14695981039346656037ULL, h2=0x9e3779b97f4a7c15ULL;
+    for(unsigned char c:key) {
+        h1^=c; h1*=1099511628211ULL;
+        h2^=uint64_t(c)+0x9e3779b97f4a7c15ULL+(h2<<6)+(h2>>2);
+        h2*=1099511628211ULL;
+    }
+    static constexpr char hex[]="0123456789abcdef";
+    std::string out(32,'0');
+    for(int i=0;i<16;++i) {
+        out[size_t(i)]=hex[(h1>>(60-4*i))&0xFU];
+        out[size_t(16+i)]=hex[(h2>>(60-4*i))&0xFU];
+    }
+    return out;
+}
+inline std::vector<unsigned char> encode_disk_cover(uint64_t mtime,const cover_pixels* pixels) {
+    const uint32_t width=pixels?pixels->width:0, height=pixels?pixels->height:0;
+    const uint32_t flags=(pixels && width>0 && height>0 && pixels->bgra.size()==size_t(width)*height*4)?1U:0U;
+    const size_t payload=flags?pixels->bgra.size():0;
+    std::vector<unsigned char> out(disk_cover_header_bytes+payload);
+    auto put32=[&](size_t off,uint32_t v) {
+        out[off]=static_cast<unsigned char>(v&0xFFU);
+        out[off+1]=static_cast<unsigned char>((v>>8)&0xFFU);
+        out[off+2]=static_cast<unsigned char>((v>>16)&0xFFU);
+        out[off+3]=static_cast<unsigned char>((v>>24)&0xFFU);
+    };
+    auto put64=[&](size_t off,uint64_t v) {
+        put32(off,uint32_t(v&0xFFFFFFFFULL));
+        put32(off+4,uint32_t((v>>32)&0xFFFFFFFFULL));
+    };
+    put32(0,disk_cover_magic);
+    put32(4,flags?width:0U);
+    put32(8,flags?height:0U);
+    put32(12,flags);
+    put64(16,mtime);
+    if(payload) std::copy(pixels->bgra.begin(),pixels->bgra.end(),out.begin()+disk_cover_header_bytes);
+    return out;
+}
+inline bool decode_disk_cover(const unsigned char* data,size_t size,uint64_t expected_mtime,std::shared_ptr<cover_pixels>& out_pixels) {
+    out_pixels.reset();
+    if(!data || size<disk_cover_header_bytes) return false;
+    auto get32=[&](size_t off) -> uint32_t {
+        return uint32_t(data[off])|(uint32_t(data[off+1])<<8)|(uint32_t(data[off+2])<<16)|(uint32_t(data[off+3])<<24);
+    };
+    auto get64=[&](size_t off) -> uint64_t {
+        return uint64_t(get32(off))|(uint64_t(get32(off+4))<<32);
+    };
+    if(get32(0)!=disk_cover_magic) return false;
+    const uint32_t width=get32(4), height=get32(8), flags=get32(12);
+    const uint64_t mtime=get64(16);
+    if(mtime!=expected_mtime) return false;
+    if(flags==0U) return size==disk_cover_header_bytes;
+    if(flags!=1U || width==0 || height==0 || width>512U || height>512U) return false;
+    const size_t expected_payload=size_t(width)*size_t(height)*4;
+    if(size!=disk_cover_header_bytes+expected_payload) return false;
+    auto pixels=std::make_shared<cover_pixels>();
+    pixels->width=width; pixels->height=height;
+    pixels->bgra.assign(data+disk_cover_header_bytes,data+size);
+    out_pixels=std::move(pixels);
+    return true;
+}
 struct artwork_settings {
-    bool aspect=true, artist=false, enabled=false;
+    bool aspect=true, artist=false, enabled=false, use_stub=false;
     unsigned margin=4, source=2, opacity=255, blur=0, mode=1, region=0, dimming=192;
     // Stable source IDs: custom (1), front cover (2), pseudo transparency (3), artist (4).
     // Enabled is independent of source; legacy Off (0) migrates to disabled front cover.

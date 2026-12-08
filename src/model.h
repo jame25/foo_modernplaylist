@@ -80,5 +80,14 @@ inline drop_description describe_drop(drop_place place,bool move,const std::wstr
     if(place==drop_place::tab) return {false,L"Add to "+playlist};
     return {false,L"Add to new playlist"};
 }
+// Resolves the drag badge's action line: a panel drop target supplies its own
+// description; outside the panel (e.g. Windows Explorer), fall back to the
+// OLE GiveFeedback effect (DROPEFFECT_COPY=1, DROPEFFECT_MOVE=2).
+inline drop_description resolve_drag_description(const drop_description& panel_drop,unsigned feedback_effect) {
+    if(!panel_drop.text.empty()) return panel_drop;
+    if(feedback_effect&2U) return describe_drop(drop_place::list,true);
+    if(feedback_effect&1U) return describe_drop(drop_place::list,false);
+    return {};
+}
 
 }

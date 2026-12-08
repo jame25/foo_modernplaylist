@@ -99,10 +99,12 @@ public:
         return keys&MK_LBUTTON?S_OK:DRAGDROP_S_DROP;
     }
     bool prohibited() const noexcept { return prohibited_; }
+    DWORD effect() const noexcept { return effect_; }
     HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD effect) override {
-        prohibited_=(effect==DROPEFFECT_NONE);
+        effect_=effect&~DWORD(0x80000000UL); // Mask out DROPEFFECT_SCROLL.
+        prohibited_=(effect_==DROPEFFECT_NONE);
         try { if(*alive_ && moved) moved(); } catch(...) {}
-        if(effect==DROPEFFECT_NONE) {
+        if(effect_==DROPEFFECT_NONE) {
 #ifdef _WIN32
             if(!prohibited_cursor_) prohibited_cursor_=create_prohibited_cursor();
             SetCursor(prohibited_cursor_?prohibited_cursor_:LoadCursor(nullptr,IDC_NO));
@@ -115,6 +117,7 @@ public:
     }
 private:
     bool prohibited_=false;
+    DWORD effect_=DROPEFFECT_NONE;
 #ifdef _WIN32
     mutable HCURSOR prohibited_cursor_=nullptr;
     static HCURSOR create_prohibited_cursor() noexcept {

@@ -444,14 +444,20 @@ class viewport {
                 SelectObject(dc,old); ReleaseDC(tooltip_,dc);
                 text_w=int(text.right); text_h=int(text.bottom);
             }
-            const int width=std::min(int(work.right-work.left),std::max(1,text_w)+2*pad+2);
-            const int height=std::min(int(work.bottom-work.top),std::max(1,text_h)+2*pad_y+2);
-            const int x=std::clamp(int(cursor.x)+12,int(work.left),std::max(int(work.left),int(work.right)-width));
-            const int below_y=int(cursor.y)+20;
-            const int above_y=int(cursor.y)-height-4;
-            const int y=below_y+height<=int(work.bottom)
+            RECT anchor_screen=tooltip_anchor_;
+            MapWindowPoints(window_,nullptr,reinterpret_cast<POINT*>(&anchor_screen),2);
+            MONITORINFO anchor_monitor{sizeof(anchor_monitor)};
+            const auto& tip_work=GetMonitorInfoW(MonitorFromRect(&anchor_screen,MONITOR_DEFAULTTONEAREST),&anchor_monitor)
+                ? anchor_monitor.rcWork : work;
+            const int width=std::min(int(tip_work.right-tip_work.left),std::max(1,text_w)+2*pad+2);
+            const int height=std::min(int(tip_work.bottom-tip_work.top),std::max(1,text_h)+2*pad_y+2);
+            const int gap=std::max(8,style_.padding*5/4);
+            const int x=std::clamp(int(anchor_screen.left),int(tip_work.left),std::max(int(tip_work.left),int(tip_work.right)-width));
+            const int below_y=int(anchor_screen.bottom)+gap;
+            const int above_y=int(anchor_screen.top)-height-gap;
+            const int y=below_y+height<=int(tip_work.bottom)
                 ? below_y
-                : std::clamp(above_y,int(work.top),std::max(int(work.top),int(work.bottom)-height));
+                : std::clamp(above_y,int(tip_work.top),std::max(int(tip_work.top),int(tip_work.bottom)-height));
             RECT next{x,y,x+width,y+height};
             tooltip_bounds_=next;
             SetWindowPos(tooltip_,HWND_TOPMOST,x,y,width,height,SWP_NOACTIVATE|(initial?SWP_SHOWWINDOW:0));
@@ -1064,6 +1070,7 @@ class viewport {
         const int margin=std::min(style_.cover_margin,std::max(0,(std::min(width,style_.row_height)-1)/2));
         if(width<=0 || column.rect.right<=0 || column.rect.left>=body().right) return;
         viewport_cover_request request; request.row=row; request.artist=cell.artist;
+        request.size=unsigned(std::max(1,std::min(width,style_.row_height)-2*margin));
         notify(&request.hdr,viewport_row_cover);
         draw_cover(request.pixels,cell.artist,float(column.rect.left+margin),y+margin,width-2*margin,style_.row_height-2*margin,dc);
     }
@@ -1635,9 +1642,10 @@ class viewport {
                 // Paint after the rows so subsequent row backgrounds cannot
                 // erase artwork spanning several tracks or blank padding.
                 if(y+width>bounds.top) {
-                    viewport_group_request request; request.group=int(index); request.artist=kind==1;
-                    notify(&request.hdr,viewport_group_cover);
                     const int margin=std::min(style_.cover_margin,std::max(0,(width-1)/2));
+                    viewport_group_request request; request.group=int(index); request.artist=kind==1;
+                    request.size=unsigned(std::max(1,width-2*margin));
+                    notify(&request.hdr,viewport_group_cover);
                     draw_cover(request.pixels,kind==1,float(rect.left+margin),y+margin,width-2*margin,width-2*margin,dc);
                 }
                 if(dc) RestoreDC(dc,saved); else target_->PopAxisAlignedClip();
@@ -1694,9 +1702,10 @@ class viewport {
             const int offset=kind==0?0:height*int(g.cover);
             const int width=height;
             if(offset+width<=0 || offset>=bounds.right) continue;
-            viewport_group_request request; request.group=index; request.artist=kind==1;
-            notify(&request.hdr,viewport_group_cover); auto pixels=request.pixels;
             const int margin=std::min(style_.cover_margin,std::max(0,(width-1)/2));
+            viewport_group_request request; request.group=index; request.artist=kind==1;
+            request.size=unsigned(std::max(1,std::min(width,height)-2*margin));
+            notify(&request.hdr,viewport_group_cover); auto pixels=request.pixels;
             draw_cover(pixels,kind==1,float(offset+margin),y+margin,width-2*margin,height-2*margin,dc);
         }
         // Use the same origin as the text, background and artwork. Draw last

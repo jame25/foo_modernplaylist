@@ -193,5 +193,118 @@ inline std::shared_ptr<cover_pixels> raster_state_icon(unsigned kind,unsigned si
     SelectObject(dc,old_bitmap); DeleteObject(bitmap); DeleteDC(dc);
     return pixels;
 }
+inline std::wstring disk_cover_subdir(const std::wstring& cache_dir,const std::string& hex) {
+    if(cache_dir.empty() || hex.empty()) return {};
+    return cache_dir+L'\\'+wchar_t(hex[0]);
+}
+inline std::wstring disk_cover_file_path(const std::wstring& cache_dir,const std::string& cache_key) {
+    if(cache_dir.empty() || cache_key.empty()) return {};
+    const auto hex=disk_cover_hash_hex(cache_key);
+    std::wstring path=disk_cover_subdir(cache_dir,hex);
+    path.push_back(L'\\');
+    for(char c:hex) path.push_back(wchar_t(c));
+    path+=L".mpc";
+    return path;
+}
+inline bool ensure_disk_cover_dir(const std::wstring& dir) {
+    if(dir.empty()) return false;
+    if(CreateDirectoryW(dir.c_str(),nullptr) || GetLastError()==ERROR_ALREADY_EXISTS) return true;
+    const auto slash=dir.find_last_of(L"\\/");
+    if(slash==std::wstring::npos || slash==0) return false;
+    if(!ensure_disk_cover_dir(dir.substr(0,slash))) return false;
+    return CreateDirectoryW(dir.c_str(),nullptr) || GetLastError()==ERROR_ALREADY_EXISTS;
+}
+inline bool read_disk_cover(const std::wstring& cache_dir,const std::string& cache_key,uint64_t expected_mtime,std::shared_ptr<cover_pixels>& out_pixels) {
+    out_pixels.reset();
+    if(cache_dir.empty() || !expected_mtime) return false;
+    const auto path=disk_cover_file_path(cache_dir,cache_key);
+    if(path.empty()) return false;
+    HANDLE file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(file==INVALID_HANDLE_VALUE) return false;
+    struct handle_scope { HANDLE h; ~handle_scope(){CloseHandle(h);} } scope{file};
+    LARGE_INTEGER sz{};
+    if(!GetFileSizeEx(file,&sz) || sz.QuadPart<LONGLONG(disk_cover_header_bytes) || sz.QuadPart>LONGLONG(disk_cover_header_bytes+512ULL*512*4))
+        return false;
+    std::vector<unsigned char> buf(size_t(sz.QuadPart));
+    DWORD read=0;
+    if(!ReadFile(file,buf.data(),DWORD(buf.size()),&read,nullptr) || read!=buf.size()) return false;
+    return decode_disk_cover(buf.data(),buf.size(),expected_mtime,out_pixels);
+}
+inline bool write_disk_cover(const std::wstring& cache_dir,const std::string& cache_key,uint64_t mtime,const std::shared_ptr<cover_pixels>& pixels) {
+    if(cache_dir.empty() || !mtime) return false;
+    const auto hex=disk_cover_hash_hex(cache_key);
+    const auto sub=disk_cover_subdir(cache_dir,hex);
+    if(!ensure_disk_cover_dir(sub)) return false;
+    std::wstring final_path=sub+L'\\';
+    for(char c:hex) final_path.push_back(wchar_t(c));
+    final_path+=L".mpc";
+    const std::wstring temp_path=final_path+L".tmp."+std::to_wstring(GetCurrentThreadId());
+    const auto data=encode_disk_cover(mtime,pixels.get());
+    HANDLE file=CreateFileW(temp_path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(file==INVALID_HANDLE_VALUE) return false;
+    DWORD written=0;
+    const BOOL ok=WriteFile(file,data.data(),DWORD(data.size()),&written,nullptr) && written==data.size();
+    CloseHandle(file);
+    if(!ok) { DeleteFileW(temp_path.c_str()); return false; }
+    if(!MoveFileExW(temp_path.c_str(),final_path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(temp_path.c_str());
+        return false;
+    }
+    return true;
+}
+template<typename Abort>
+inline void prune_disk_cover_cache(const std::wstring& cache_dir,Abort& abort,uint64_t byte_limit=disk_cover_byte_limit,size_t file_limit=disk_cover_file_limit) {
+    if(cache_dir.empty()) return;
+    struct entry { std::wstring path; uint64_t bytes; uint64_t written; };
+    std::vector<entry> files;
+    uint64_t total_bytes=0;
+    static constexpr wchar_t buckets[]=L"0123456789abcdef";
+    for(size_t b=0;b<16;++b) {
+        if(abort.is_aborting()) return;
+        const std::wstring sub=cache_dir+L'\\'+buckets[b];
+        WIN32_FIND_DATAW fd{};
+        HANDLE find=FindFirstFileW((sub+L"\\*.mpc").c_str(),&fd);
+        if(find==INVALID_HANDLE_VALUE) continue;
+        struct find_scope { HANDLE h; ~find_scope(){FindClose(h);} } scope{find};
+        do {
+            if(abort.is_aborting()) return;
+            if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) continue;
+            const uint64_t sz=(uint64_t(fd.nFileSizeHigh)<<32)|fd.nFileSizeLow;
+            const uint64_t wt=(uint64_t(fd.ftLastWriteTime.dwHighDateTime)<<32)|fd.ftLastWriteTime.dwLowDateTime;
+            total_bytes+=sz;
+            files.push_back({sub+L'\\'+fd.cFileName,sz,wt});
+        } while(FindNextFileW(find,&fd));
+    }
+    if(total_bytes<=byte_limit && files.size()<=file_limit) return;
+    std::sort(files.begin(),files.end(),[](const entry& a,const entry& b) { return a.written<b.written; });
+    const uint64_t target_bytes=byte_limit*4/5;
+    const size_t target_files=file_limit*4/5;
+    size_t remaining=files.size();
+    for(const auto& f:files) {
+        if(abort.is_aborting()) return;
+        if(total_bytes<=target_bytes && remaining<=target_files) break;
+        if(DeleteFileW(f.path.c_str())) {
+            total_bytes=total_bytes>f.bytes?total_bytes-f.bytes:0;
+            --remaining;
+        }
+    }
+}
+template<typename Abort>
+inline void remove_disk_cache_dir(const std::wstring& dir,Abort& abort) {
+    if(dir.empty()) return;
+    WIN32_FIND_DATAW fd{};
+    HANDLE find=FindFirstFileW((dir+L"\\*").c_str(),&fd);
+    if(find!=INVALID_HANDLE_VALUE) {
+        struct find_scope { HANDLE h; ~find_scope(){FindClose(h);} } scope{find};
+        do {
+            if(abort.is_aborting()) return;
+            if(wcscmp(fd.cFileName,L".")==0 || wcscmp(fd.cFileName,L"..")==0) continue;
+            const std::wstring child=dir+L'\\'+fd.cFileName;
+            if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) remove_disk_cache_dir(child,abort);
+            else DeleteFileW(child.c_str());
+        } while(FindNextFileW(find,&fd));
+    }
+    RemoveDirectoryW(dir.c_str());
+}
 
 }
