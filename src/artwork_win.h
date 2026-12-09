@@ -35,15 +35,24 @@ inline std::shared_ptr<cover_pixels> decode_artwork(IStream* stream,const std::w
     }
     abort.check();
     if(FAILED(result) || FAILED(decoder->GetFrame(0,frame.GetAddressOf()))) return {};
-    UINT width=0,height=0;
-    if(FAILED(frame->GetSize(&width,&height)) || !width || !height || uint64_t(width)*height>100000000) return {};
-    const double ratio=std::min(1.0,double(maximum)/std::max(width,height));
-    width=std::max(1U,UINT(width*ratio)); height=std::max(1U,UINT(height*ratio));
-    ComPtr<IWICBitmapScaler> scaler; ComPtr<IWICFormatConverter> converter;
-    if(FAILED(factory->CreateBitmapScaler(scaler.GetAddressOf())) || FAILED(scaler->Initialize(frame.Get(),width,height,WICBitmapInterpolationModeFant)) ||
-       FAILED(factory->CreateFormatConverter(converter.GetAddressOf())) || FAILED(converter->Initialize(scaler.Get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom))) return {};
+    UINT orig_width=0,orig_height=0;
+    if(FAILED(frame->GetSize(&orig_width,&orig_height)) || !orig_width || !orig_height || uint64_t(orig_width)*orig_height>100000000) return {};
+    const double ratio=std::min(1.0,double(maximum)/std::max(orig_width,orig_height));
+    const UINT width=std::max(1U,UINT(orig_width*ratio)), height=std::max(1U,UINT(orig_height*ratio));
+    // Convert to premultiplied 32bpp BGRA before scaling so transparent PNGs
+    // (including paletted tRNS and straight-alpha edges) keep clean alpha without halos.
+    ComPtr<IWICFormatConverter> converter;
+    if(FAILED(factory->CreateFormatConverter(converter.GetAddressOf())) ||
+       FAILED(converter->Initialize(frame.Get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom))) return {};
+    ComPtr<IWICBitmapSource> source=converter;
+    if(width!=orig_width || height!=orig_height) {
+        ComPtr<IWICBitmapScaler> scaler;
+        if(FAILED(factory->CreateBitmapScaler(scaler.GetAddressOf())) ||
+           FAILED(scaler->Initialize(converter.Get(),width,height,WICBitmapInterpolationModeFant))) return {};
+        source=scaler;
+    }
     auto pixels=std::make_shared<cover_pixels>(); pixels->width=width; pixels->height=height; pixels->bgra.resize(size_t(width)*height*4);
-    if(FAILED(converter->CopyPixels(nullptr,width*4,static_cast<UINT>(pixels->bgra.size()),pixels->bgra.data()))) return {};
+    if(FAILED(source->CopyPixels(nullptr,width*4,static_cast<UINT>(pixels->bgra.size()),pixels->bgra.data()))) return {};
     abort.check(); return pixels;
 }
 inline BITMAPINFO artwork_bitmap_info(const cover_pixels& p) {

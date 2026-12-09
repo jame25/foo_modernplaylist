@@ -28,6 +28,8 @@ struct group_pattern {
     // Shipped templates (Album, No grouping) are listed first in Panel Settings,
     // even after being renamed or edited. Added templates are not built in.
     bool builtin=false;
+    // Stable identifier for user-created templates shared across panels.
+    std::string shared_id;
 };
 inline group_pattern ungrouped_pattern() {
     group_pattern pattern;

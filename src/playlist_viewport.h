@@ -99,6 +99,7 @@ struct viewport_drop_position {
 };
 void set_playlist_search(HWND window,const viewport_search& search);
 void set_playlist_groups(HWND window,const std::vector<viewport_group>& groups);
+void update_playlist_group_labels(HWND window,const std::vector<viewport_group>& groups);
 void set_playlist_playback(HWND window, int row, bool paused);
 void set_playlist_playing_group(HWND window, int group);
 HWND create_playlist_viewport(HWND parent, HINSTANCE instance);

@@ -24,6 +24,7 @@
 #include <wrl/client.h>
 #include <shlwapi.h>
 #include "grouping.h"
+#include "shared_catalog.h"
 #include "artwork_win.h"
 #include "search_model.h"
 #include <commdlg.h>
@@ -50,6 +51,7 @@ constexpr UINT search_timer = 1, incremental_timer = 6;
 constexpr UINT wallpaper_timer = 8, parent_timer = 9, parent_repaint_message = WM_APP + 76;
 constexpr UINT rename_message = WM_APP + 77; // An inline tab rename lost focus.
 constexpr UINT cover_ready_message = WM_APP + 78; // Completed async cover batch.
+constexpr UINT dynamic_info_message = WM_APP + 79; // Coalesced dynamic stream metadata refresh.
 constexpr UINT state_timer = 3, state_message = WM_APP + 74;
 constexpr UINT header_divider_timer = 10; // The column header's hover delay.
 // The status bar shows the zoom until it has not changed for this long.
@@ -59,6 +61,33 @@ constexpr UINT search_history_timer = 13;
 // Global persistent search history shared across panels and restarts.
 constexpr GUID guid_search_history = { 0x6f7b9a41, 0x2c4e, 0x4b93, { 0x8d, 0x52, 0x1a, 0x90, 0x3b, 0xc4, 0x77, 0x21 } };
 cfg_string cfg_search_history(guid_search_history, "");
+// Global persistent custom column and grouping template catalogs shared across panels.
+constexpr GUID guid_shared_columns = { 0x9c42e81b, 0x7f13, 0x4a65, { 0xa2, 0x19, 0x5e, 0x83, 0x4d, 0x71, 0xc0, 0x38 } };
+constexpr GUID guid_shared_groups  = { 0x4e71b30a, 0x52d8, 0x4c9e, { 0x91, 0x64, 0x2b, 0xf7, 0x8a, 0x35, 0x1e, 0x92 } };
+cfg_string cfg_shared_columns(guid_shared_columns, "");
+cfg_string cfg_shared_groups(guid_shared_groups, "");
+class playlist_view;
+std::vector<playlist_view*> active_panels;
+std::string next_shared_id(char prefix) {
+    static std::atomic<uint64_t> counter{1};
+    static const uint64_t session_seed = []() -> uint64_t {
+        std::random_device rd;
+        return (uint64_t(rd()) << 32) ^ uint64_t(rd()) ^ uint64_t(GetTickCount64());
+    }();
+    return modern_playlist::make_shared_id(prefix, session_seed, counter.fetch_add(1, std::memory_order_relaxed));
+}
+modern_playlist::shared_column_catalog load_shared_columns() {
+    return modern_playlist::deserialize_shared_columns(cfg_shared_columns.get().c_str());
+}
+void save_shared_columns(const modern_playlist::shared_column_catalog& catalog) {
+    cfg_shared_columns = modern_playlist::serialize_shared_columns(catalog).c_str();
+}
+modern_playlist::shared_group_catalog load_shared_groups() {
+    return modern_playlist::deserialize_shared_groups(cfg_shared_groups.get().c_str());
+}
+void save_shared_groups(const modern_playlist::shared_group_catalog& catalog) {
+    cfg_shared_groups = modern_playlist::serialize_shared_groups(catalog).c_str();
+}
 std::vector<HWND> queue_windows;
 class queue_notifications : public playback_queue_callback {
     void on_changed(t_change_origin) override { for (auto window : queue_windows) PostMessageW(window,state_message,0,0); }
@@ -131,6 +160,7 @@ struct column {
     uint32_t primary_fields=0, secondary_fields=0;
     bool lock_width = false;
     int fixed_width = 0; // Logical pixels at 96 DPI / 100% zoom; 0 until displayed or set.
+    std::string shared_id; // Non-empty for user-created columns shared across panels.
 };
 column state_column() { column c{"State","",65,LVCFMT_CENTER}; c.state=true; c.ref="State"; return c; }
 std::vector<column> defaults() {
@@ -228,6 +258,45 @@ void migrate_tooltip_pattern(std::string& pattern) {
     const auto legacy="%title%\n[%artist%]\n[%album%][ '('%date%')']\n[%codec% | ][%bitrate% kbps | ]%length%\n%path%";
     if(tooltip_titleformat(pattern)==tooltip_titleformat(legacy))
         pattern=modern_playlist::core_settings{}.tooltip_pattern;
+}
+std::vector<std::string> builtin_column_refs() {
+    std::vector<std::string> refs;
+    for (const auto& c : defaults()) refs.push_back(c.ref);
+    return refs;
+}
+modern_playlist::shared_column_entry column_to_shared(const column& c) {
+    return {c.shared_id, c.title, c.pattern, c.secondary_pattern, c.sort_pattern, c.ref,
+            c.width, c.align, c.percent, c.lock_width, c.fixed_width};
+}
+modern_playlist::shared_group_entry group_to_shared(const modern_playlist::group_pattern& p) {
+    return {p.shared_id, p.label, p.key, p.l1, p.r1, p.l2, p.r2, p.l3, p.r3, p.sort_order, p.show_headers};
+}
+void assign_legacy_shared_ids(std::vector<column>& columns, std::vector<modern_playlist::group_pattern>& patterns) {
+    const auto custom = modern_playlist::detect_custom_columns(columns, builtin_column_refs());
+    for (size_t i = 0; i < columns.size(); ++i) {
+        if (custom[i] && columns[i].shared_id.empty()) {
+            columns[i].shared_id = modern_playlist::legacy_column_shared_id(column_to_shared(columns[i]));
+        }
+    }
+    for (auto& p : patterns) {
+        if (!p.builtin && p.shared_id.empty()) {
+            p.shared_id = modern_playlist::legacy_group_shared_id(group_to_shared(p));
+        }
+    }
+}
+std::vector<modern_playlist::shared_column_entry> collect_shared_columns(const std::vector<column>& columns) {
+    std::vector<modern_playlist::shared_column_entry> out;
+    for (const auto& c : columns) {
+        if (!c.shared_id.empty()) out.push_back(column_to_shared(c));
+    }
+    return out;
+}
+std::vector<modern_playlist::shared_group_entry> collect_shared_groups(const std::vector<modern_playlist::group_pattern>& patterns) {
+    std::vector<modern_playlist::shared_group_entry> out;
+    for (const auto& p : patterns) {
+        if (!p.builtin && !p.shared_id.empty()) out.push_back(group_to_shared(p));
+    }
+    return out;
 }
 struct dialog_data { std::wstring value; struct dialog_theme* theme=nullptr; }; // theme: dark mode while open.
 void theme_dialog(HWND wnd,dialog_theme* theme);
@@ -487,6 +556,7 @@ struct panel_settings_data : dialog_theme {
     // Appearance edits apply without the group sorting that pattern edits trigger.
     bool columns_changed=false, groups_changed=false, appearance_changed=false, panel_changed=false;
     bool zoom_changed=false; // Advanced → Reset zoom: state.zoom_percent applies.
+    std::vector<std::string> deleted_column_ids, deleted_group_ids;
     HWND pages[7]{}; // General, Columns, Groups, Playlist Manager, Search, Cover Background, Advanced.
     int scroll[7]{}, content[7]{};
     bool scroll_dark[7]{}; // Theme applied to a page's own scrollbar.
@@ -853,7 +923,7 @@ INT_PTR CALLBACK columns_settings_dialog(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) 
     if(command==IDC_SETTINGS_LIST && code==LBN_DBLCLK) { SetFocus(GetDlgItem(wnd,IDC_TITLE)); return TRUE; }
     if(command==IDC_SETTINGS_ADD && code==BN_CLICKED) {
         if(!commit_column_editor(wnd,*data) || data->state.columns.size()>=64) return TRUE;
-        column added{"New column","%title%",150}; added.percent=1000;
+        column added{"New column","%title%",150}; added.percent=1000; added.shared_id=next_shared_id('c');
         data->state.columns.push_back(std::move(added)); data->columns_changed=true;
         fill_column_list(wnd,*data,int(data->state.columns.size())-1);
         HWND title=GetDlgItem(wnd,IDC_TITLE); SetFocus(title); SendMessageW(title,EM_SETSEL,0,-1);
@@ -863,6 +933,7 @@ INT_PTR CALLBACK columns_settings_dialog(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) 
         if(data->column<0 || !commit_column_editor(wnd,*data) || data->state.columns.size()>=64 || size_t(data->column)>=data->state.columns.size()) return TRUE;
         column copied=data->state.columns[size_t(data->column)];
         copied.title+=" (copy)";
+        copied.shared_id=next_shared_id('c');
         data->state.columns.push_back(std::move(copied)); data->columns_changed=true;
         fill_column_list(wnd,*data,int(data->state.columns.size())-1);
         HWND title=GetDlgItem(wnd,IDC_TITLE); SetFocus(title); SendMessageW(title,EM_SETSEL,0,-1);
@@ -875,6 +946,8 @@ INT_PTR CALLBACK columns_settings_dialog(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) 
             MessageBoxW(wnd,problem,L"Playlist column",MB_OK|MB_ICONINFORMATION); return TRUE;
         }
         // The deleted entry's unsaved edits are discarded, not validated.
+        if(!data->state.columns[size_t(index)].shared_id.empty())
+            data->deleted_column_ids.push_back(data->state.columns[size_t(index)].shared_id);
         int next=list_neighbour(list,index);
         data->state.columns.erase(data->state.columns.begin()+index); data->columns_changed=true; data->column=-1;
         if(next>index) --next;
@@ -882,7 +955,11 @@ INT_PTR CALLBACK columns_settings_dialog(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) 
         return TRUE;
     }
     if(command==IDC_SETTINGS_RESET && code==BN_CLICKED) {
-        data->state.columns=defaults(); data->columns_changed=true; data->column=-1;
+        data->state.columns=defaults();
+        data->deleted_column_ids.clear();
+        bool dummy=false;
+        modern_playlist::apply_column_catalog(load_shared_columns(),data->state.columns,dummy);
+        data->columns_changed=true; data->column=-1;
         fill_column_list(wnd,*data,-1); return TRUE;
     }
     if(code==EN_CHANGE && (command==IDC_PATTERN || command==IDC_SECONDARY)) { update_column_preview(wnd,data->preview); return TRUE; }
@@ -1054,6 +1131,7 @@ INT_PTR CALLBACK groups_settings_dialog(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) {
     if(command==IDC_SETTINGS_ADD && code==BN_CLICKED) {
         if(!commit_group_editor(wnd,*data) || groups.patterns.size()>=64) return TRUE;
         modern_playlist::group_pattern added; added.label="New pattern"; added.playlist_filter.clear(); added.builtin=false;
+        added.shared_id=next_shared_id('g');
         groups.patterns.push_back(std::move(added)); data->groups_changed=true;
         fill_group_list(wnd,*data,int(groups.patterns.size())-1);
         HWND label=GetDlgItem(wnd,1300); SetFocus(label); SendMessageW(label,EM_SETSEL,0,-1);
@@ -1065,6 +1143,7 @@ INT_PTR CALLBACK groups_settings_dialog(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) {
         copied.label+=" (copy)";
         copied.playlist_filter.clear();
         copied.builtin=false;
+        copied.shared_id=next_shared_id('g');
         groups.patterns.push_back(std::move(copied)); data->groups_changed=true;
         fill_group_list(wnd,*data,int(groups.patterns.size())-1);
         HWND label=GetDlgItem(wnd,1300); SetFocus(label); SendMessageW(label,EM_SETSEL,0,-1);
@@ -1073,6 +1152,8 @@ INT_PTR CALLBACK groups_settings_dialog(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) {
     if(command==IDC_SETTINGS_DELETE && code==BN_CLICKED) {
         if(data->group<0 || groups.patterns.size()<=1) return TRUE;
         const int index=data->group;
+        if(!groups.patterns[size_t(index)].builtin && !groups.patterns[size_t(index)].shared_id.empty())
+            data->deleted_group_ids.push_back(groups.patterns[size_t(index)].shared_id);
         int next=list_neighbour(list,index);
         groups.patterns.erase(groups.patterns.begin()+index); data->groups_changed=true; data->group=-1;
         if(groups.pattern==unsigned(index)) groups.pattern=0;
@@ -1340,7 +1421,12 @@ INT_PTR CALLBACK panel_settings_dialog(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) {
         if(LOWORD(wp)==IDC_PANEL_RESET) {
             if(MessageBoxW(wnd,L"Reset every setting of this panel to its default? The defaults take effect when you click Apply or OK.",
                 L"Panel Settings",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES) return TRUE;
-            data->state=panel_state{}; reload_settings_pages(*data); return TRUE;
+            data->state=panel_state{};
+            data->deleted_column_ids.clear(); data->deleted_group_ids.clear();
+            bool dummy=false; unsigned base=data->state.groups.pattern;
+            modern_playlist::apply_column_catalog(load_shared_columns(),data->state.columns,dummy);
+            modern_playlist::apply_group_catalog(load_shared_groups(),data->state.groups,base,dummy);
+            reload_settings_pages(*data); return TRUE;
         }
         if(LOWORD(wp)==IDC_PANEL_IMPORT) {
             std::wstring path; std::string record;
@@ -1348,6 +1434,8 @@ INT_PTR CALLBACK panel_settings_dialog(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) {
             try {
                 if(!read_settings_file(path,record)) throw std::runtime_error("not a settings file");
                 data->state=data->parse(record);
+                assign_legacy_shared_ids(data->state.columns,data->state.groups.patterns);
+                data->deleted_column_ids.clear(); data->deleted_group_ids.clear();
             } catch(const std::exception&) {
                 MessageBoxW(wnd,L"The file is not a valid Modern Playlist settings file.",L"Import settings",MB_OK|MB_ICONWARNING); return TRUE;
             }
@@ -1425,8 +1513,9 @@ public:
             WS_CHILD | (visible ? WS_VISIBLE : 0) | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0,0,0,0,parent,nullptr,wc.hInstance,this);
         if (!hwnd_) throw std::runtime_error("Cannot create Modern Playlist window");
         set_callback_flags(static_cast<t_uint32>(playlist_callback::flag_all));
-        play_callback_reregister(play_callback::flag_on_playback_new_track | play_callback::flag_on_playback_stop | play_callback::flag_on_playback_pause | play_callback::flag_on_playback_time);
+        play_callback_reregister(play_callback::flag_on_playback_new_track | play_callback::flag_on_playback_stop | play_callback::flag_on_playback_pause | play_callback::flag_on_playback_time | play_callback::flag_on_playback_dynamic_info_track | play_callback::flag_on_playback_dynamic_info);
         queue_windows.push_back(hwnd_);
+        active_panels.push_back(this);
     }
     ~playlist_view() {
         begin_destroy();
@@ -1550,6 +1639,7 @@ private:
     bool status_notice_lock_ = false;
     bool destroying_ = false;
     bool tabs_dirty_ = true;
+    bool center_active_tab_ = false;
     bool manager_bottom_=false;
     modern_playlist::manager_geometry manager_;
     modern_playlist::tab_text_renderer tab_text_;
@@ -1588,6 +1678,9 @@ private:
     t_size group_click_item_=pfc::infinite_size; ULONGLONG group_click_time_=0;
     titleformat_object::ptr group_labels_[6], group_sort_; // Top, bottom and third line, left then right.
     t_size auto_item_=pfc::infinite_size;
+    int playing_group_=-1, stopped_group_=-1;
+    t_size playing_group_item_=pfc::infinite_size;
+    bool dynamic_info_pending_=false;
     // A track to reveal once the list has room again (see reveal_row()).
     t_size reveal_playlist_=pfc::infinite_size, reveal_item_=pfc::infinite_size;
     // Next, Previous, Play or a double-click stops the current track before the
@@ -1825,6 +1918,7 @@ private:
         if(wallpaper_job_.valid()) wallpaper_job_.wait();
         if(hwnd_) { KillTimer(hwnd_,4); KillTimer(hwnd_,wallpaper_timer); KillTimer(hwnd_,parent_timer); KillTimer(hwnd_,5); KillTimer(hwnd_,incremental_timer); KillTimer(hwnd_,header_divider_timer); KillTimer(hwnd_,zoom_indicator_timer); KillTimer(hwnd_,status_notice_timer); }
         queue_windows.erase(std::remove(queue_windows.begin(),queue_windows.end(),hwnd_),queue_windows.end());
+        active_panels.erase(std::remove(active_panels.begin(),active_panels.end(),this),active_panels.end());
         if (hwnd_) KillTimer(hwnd_,state_timer);
         // Default UI can destroy the HWND before releasing this service object.
         // Capture while the controls still exist; later get_configuration() uses
@@ -2314,9 +2408,32 @@ private:
         if(stub>1) throw std::runtime_error("Invalid stub image setting");
         artwork.use_stub=stub!=0;
     }
+    static void write_v41_settings(ui_element_config_builder& b,const std::vector<column>& columns,const modern_playlist::grouping_settings& groups) {
+        b << t_uint32(columns.size());
+        for(const auto& c:columns) b << pfc::string8(c.shared_id.c_str());
+        b << t_uint32(groups.patterns.size());
+        for(const auto& p:groups.patterns) b << pfc::string8(p.shared_id.c_str());
+    }
+    static void read_v41_settings(ui_element_config_parser& p,t_uint32 version,std::vector<column>& columns,modern_playlist::grouping_settings& groups) {
+        if(version<41) return;
+        t_uint32 col_count=0; p >> col_count;
+        if(col_count!=columns.size()) throw std::runtime_error("Invalid shared column IDs");
+        for(size_t i=0;i<col_count;++i) {
+            pfc::string8 id; p >> id;
+            if(id.length()>modern_playlist::shared_catalog_id_limit) throw std::runtime_error("Invalid shared column ID");
+            columns[i].shared_id=id.c_str();
+        }
+        t_uint32 grp_count=0; p >> grp_count;
+        if(grp_count!=groups.patterns.size()) throw std::runtime_error("Invalid shared group IDs");
+        for(size_t i=0;i<grp_count;++i) {
+            pfc::string8 id; p >> id;
+            if(id.length()>modern_playlist::shared_catalog_id_limit) throw std::runtime_error("Invalid shared group ID");
+            groups.patterns[i].shared_id=id.c_str();
+        }
+    }
     static ui_element_config::ptr write_state(const panel_state& s) {
         ui_element_config_builder b;
-        b << t_uint32(40);
+        b << t_uint32(41);
         write_columns(b,s.columns);
         b << t_uint32(s.show_tabs) << t_uint32(0) << t_uint32(1);
         b << t_uint32(s.zoom_percent);
@@ -2348,13 +2465,14 @@ private:
         write_v38_settings(b,s.columns,s.core);
         write_v39_settings(b,s.core);
         write_v40_settings(b,s.artwork);
+        write_v41_settings(b,s.columns,s.groups);
         return b.finish(element_id);
     }
     // Parse a saved panel (or an imported settings file). Throws on invalid data.
     static panel_state read_state(ui_element_config::ptr config) {
         panel_state s;
         ui_element_config_parser p(config); t_uint32 version; p >> version;
-        if (version < 1 || version > 40) throw std::runtime_error("Invalid column configuration");
+        if (version < 1 || version > 41) throw std::runtime_error("Invalid column configuration");
         auto loaded=read_columns(p,version);
         t_uint32 tabs=0, fit=1;
         if (version >= 2) p >> tabs;
@@ -2420,6 +2538,7 @@ private:
         read_v38_settings(p,version,loaded,core);
         read_v39_settings(p,version,core);
         read_v40_settings(p,version,s.artwork);
+        read_v41_settings(p,version,loaded,s.groups);
         // Version 34 shows the track count and length through format fields.
         if(version>=9 && version<34) modern_playlist::migrate_group_summary(s.groups,version>=33);
         if(version<15) core.tooltips=false;
@@ -2460,7 +2579,48 @@ private:
         show_scrollbar_=state.show_scrollbar; show_status_=state.show_status; zoom_percent_=state.zoom_percent;
         saved_view_=state.view;
         if(state.view.list || state.view.tabs) view_restore_=state.view; else view_restore_.reset();
+        assign_legacy_shared_ids(columns_,grouping_.patterns);
+        auto col_catalog=load_shared_columns();
+        auto grp_catalog=load_shared_groups();
+        bool broadcast=false;
+        if(modern_playlist::publish_column_catalog(col_catalog,collect_shared_columns(columns_),{},false)) {
+            save_shared_columns(col_catalog);
+            broadcast=true;
+        }
+        if(modern_playlist::publish_group_catalog(grp_catalog,collect_shared_groups(grouping_.patterns),{},false)) {
+            save_shared_groups(grp_catalog);
+            broadcast=true;
+        }
+        bool dummy=false;
+        modern_playlist::apply_column_catalog(col_catalog,columns_,dummy);
+        modern_playlist::apply_group_catalog(grp_catalog,grouping_,group_base_pattern_,dummy);
         compile_columns();
+        if(broadcast) broadcast_shared_catalogs(this);
+    }
+    static void broadcast_shared_catalogs(const playlist_view* origin) {
+        auto snapshot=active_panels;
+        for(auto* panel:snapshot) {
+            if(panel && panel!=origin && std::find(active_panels.begin(),active_panels.end(),panel)!=active_panels.end())
+                panel->sync_shared_catalogs();
+        }
+    }
+    void sync_shared_catalogs() {
+        if(destroying_ || !hwnd_) return;
+        const auto col_catalog=load_shared_columns();
+        const auto grp_catalog=load_shared_groups();
+        if(list_ && header_) capture_columns();
+        bool visible_col_changed=false;
+        const bool cols_changed=modern_playlist::apply_column_catalog(col_catalog,columns_,visible_col_changed);
+        bool active_grp_changed=false;
+        const bool grps_changed=modern_playlist::apply_group_catalog(grp_catalog,grouping_,group_base_pattern_,active_grp_changed);
+        if(!cols_changed && !grps_changed) return;
+        compile_columns();
+        if(visible_col_changed) { sort_column_=-1; make_columns(); }
+        if(active_grp_changed) { collapsed_.clear(); apply_filter_next_=true; }
+        if(visible_col_changed || active_grp_changed) {
+            refresh(false);
+            invalidate_all();
+        }
     }
     void compile_columns() {
         for (auto& c: columns_) {
@@ -2923,7 +3083,16 @@ private:
         DestroyMenu(menu); DeleteObject(back);
         if(command<=0 || destroying_ || size_t(command)>ids.size()) return;
         const auto index=pm->find_playlist_by_guid(ids[size_t(command-1)]);
-        if(index!=pfc::infinite_size) { end_rename(true); pm->set_active_playlist(index); }
+        if(index!=pfc::infinite_size) {
+            end_rename(true);
+            if(pm->get_active_playlist()==index) {
+                manager_.reveal(int(index),true);
+                InvalidateRect(tabs_,nullptr,FALSE); update_arrows();
+            } else {
+                center_active_tab_=true;
+                pm->set_active_playlist(index);
+            }
+        }
     }
     int tab_list_icon() { return scale(14); }
     // The icon before each name in the playlist list (see playlist_icon).
@@ -3718,7 +3887,10 @@ private:
     }
     void on_playback_stop(play_control::t_stop_reason reason) override {
         track_switch_=reason==play_control::stop_reason_starting_another?track_switch::stopped:track_switch::none;
-        if(reason!=play_control::stop_reason_starting_another) request_wallpaper();
+        if(reason!=play_control::stop_reason_starting_another) {
+            request_wallpaper();
+            if(playing_group_>=0) { stopped_group_=playing_group_; post_dynamic_info_refresh(); }
+        }
         if(parent_watch_) parent_busy(3000);
         invalidate_all(); repaint_playing_tab(); update_state();
         if (list_) modern_playlist::invalidate_playlist_row(list_,-1);
@@ -3731,6 +3903,13 @@ private:
         const auto row=std::lower_bound(rows_.begin(),rows_.end(),item);
         if(row!=rows_.end() && *row==item) modern_playlist::invalidate_playlist_row(list_,static_cast<int>(row-rows_.begin()));
     }
+    void post_dynamic_info_refresh() {
+        if(destroying_ || !hwnd_ || dynamic_info_pending_) return;
+        dynamic_info_pending_=true;
+        PostMessageW(hwnd_,dynamic_info_message,0,0);
+    }
+    void on_playback_dynamic_info(const file_info&) override { post_dynamic_info_refresh(); }
+    void on_playback_dynamic_info_track(const file_info&) override { post_dynamic_info_refresh(); }
     static LRESULT CALLBACK ghost_proc(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) {
         if (msg==WM_NCCREATE)
             SetWindowLongPtrW(wnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams));
@@ -3989,7 +4168,9 @@ private:
         update_grouping_controls();
         notice(error);
         layout();
-        if(switched) { NotifyWinEvent(EVENT_OBJECT_SELECTION,tabs_,OBJID_CLIENT,active_==pfc::infinite_size?CHILDID_SELF:LONG(active_+1)); manager_.reveal(active_==pfc::infinite_size?-1:int(active_)); InvalidateRect(tabs_,nullptr,FALSE); update_arrows(); }
+        const bool center_tab=switched && center_active_tab_;
+        if(switched) center_active_tab_=false;
+        if(switched) { NotifyWinEvent(EVENT_OBJECT_SELECTION,tabs_,OBJID_CLIENT,active_==pfc::infinite_size?CHILDID_SELF:LONG(active_+1)); manager_.reveal(active_==pfc::infinite_size?-1:int(active_),center_tab); InvalidateRect(tabs_,nullptr,FALSE); update_arrows(); }
         // A playlist shown before returns to its place, which then also wins
         // over revealing the playing track; ◎ still reveals it.
         bool returned=false;
@@ -6802,6 +6983,7 @@ private:
         case state_message: SetTimer(hwnd_,state_timer,1,nullptr); return 0;
         case rename_message: if(rename_edit_ && reinterpret_cast<HWND>(wp)==rename_edit_ && GetFocus()!=rename_edit_) end_rename(true); return 0;
         case cover_ready_message: finish_cover(); return 0;
+        case dynamic_info_message: refresh_dynamic_playback(); return 0;
         case WM_TIMER:
             if(wp==7) { drop_targets_.tick(); return 0; } if(wp==incremental_timer) {
             if(incremental_.expired(GetTickCount64())) clear_incremental(); return 0;
@@ -7290,9 +7472,114 @@ private:
         if(track_switch_==track_switch::started) track_switch_=track_switch::none;
         update_state();
     }
+    static bool is_stream_path(const char* path) {
+        return path && strstr(path,"://") && _strnicmp(path,"file://",7)!=0;
+    }
+    t_size group_header_track(const std::vector<t_size>& tracks,t_size playing_playlist,t_size playing_item) const {
+        t_size track=tracks.front();
+        if(playing_playlist==active_ && playing_item<items_.get_count() && playing_item!=track &&
+           is_stream_path(items_[playing_item]->get_path()) &&
+           std::binary_search(tracks.begin(),tracks.end(),playing_item)) {
+            track=playing_item;
+        }
+        return track;
+    }
+    bool format_group_labels(const std::vector<t_size>& tracks,t_size playing_playlist,t_size playing_item,
+                             modern_playlist::viewport_group& group) const {
+        if(tracks.empty() || grouping_.pattern>=grouping_.patterns.size()) return false;
+        const auto& pattern=grouping_.patterns[grouping_.pattern];
+        const std::string* sources[]={&pattern.l1,&pattern.r1,&pattern.l2,&pattern.r2,&pattern.l3,&pattern.r3};
+        const t_size header_track=group_header_track(tracks,playing_playlist,playing_item);
+        // The formats show the group's track count and length only
+        // through %mp_group_track_count% and %mp_group_length%.
+        double seconds=0; for(auto track:tracks) seconds+=std::max(0.0,items_[track]->get_length());
+        modern_playlist::group_format_hook hook(tracks.size(),seconds);
+        std::wstring* labels[]={&group.l1,&group.r1,&group.l2,&group.r2,&group.l3,&group.r3};
+        const bool use_playlist_format=!pending_ && active_!=pfc::infinite_size &&
+            playing_playlist==active_ && header_track==playing_item && header_track<items_.get_count();
+        auto pm=use_playlist_format?playlist_manager::get():service_ptr_t<playlist_manager>();
+        bool changed=false;
+        for(int n=0;n<6;++n) {
+            std::wstring formatted;
+            if(n<(group.third_line?6:4) && !modern_playlist::is_group_line_placeholder(*sources[n])) {
+                pfc::string8 text;
+                if(use_playlist_format) {
+                    pm->playlist_item_format_title(active_,header_track,&hook,text,group_labels_[n],nullptr,play_control::display_level_all);
+                } else {
+                    items_[header_track]->format_title(&hook,text,group_labels_[n],nullptr);
+                }
+                formatted=wide(text.c_str());
+            }
+            if(*labels[n]!=formatted) {
+                *labels[n]=std::move(formatted);
+                changed=true;
+            }
+        }
+        return changed;
+    }
+    int find_group_for_item(t_size item) const {
+        if(group_members_.empty()) return -1;
+        auto it=std::upper_bound(group_members_.begin(),group_members_.end(),item,
+            [](t_size target,const std::vector<t_size>& members) {
+                return !members.empty() && target<members.front();
+            });
+        if(it==group_members_.begin()) return -1;
+        const size_t g=size_t(std::prev(it)-group_members_.begin());
+        return std::binary_search(group_members_[g].begin(),group_members_[g].end(),item)?int(g):-1;
+    }
+    void refresh_group_headers_for_mask(const bit_array& mask) {
+        if(destroying_ || !list_ || pending_ || !grouping_.active() ||
+           groups_.empty() || groups_.size()!=group_members_.size() ||
+           grouping_.pattern>=grouping_.patterns.size()) return;
+        t_size playing_playlist=pfc::infinite_size, playing_item=pfc::infinite_size;
+        const bool located=playing_location(playing_playlist,playing_item);
+        const t_size count=items_.get_count();
+        std::set<size_t> affected;
+        for(t_size idx=mask.find_first(true,0,count);idx<count;idx=mask.find_next(true,idx,count)) {
+            const int g=find_group_for_item(idx);
+            if(g>=0) affected.insert(size_t(g));
+        }
+        if(affected.empty()) return;
+        bool changed=false;
+        for(size_t g:affected) {
+            if(format_group_labels(group_members_[g],located?playing_playlist:pfc::infinite_size,
+                                   located?playing_item:pfc::infinite_size,groups_[g]))
+                changed=true;
+        }
+        if(changed) modern_playlist::update_playlist_group_labels(list_,groups_);
+    }
+    void refresh_dynamic_playback() {
+        dynamic_info_pending_=false;
+        const int stopped=stopped_group_;
+        stopped_group_=-1;
+        if(destroying_ || !list_ || pending_) return;
+        t_size playing_playlist=pfc::infinite_size, playing_item=pfc::infinite_size;
+        const bool located=playing_location(playing_playlist,playing_item);
+        if(located && playing_playlist==active_ && playing_item<items_.get_count()) {
+            const auto row=std::lower_bound(rows_.begin(),rows_.end(),playing_item);
+            if(row!=rows_.end() && *row==playing_item)
+                modern_playlist::invalidate_playlist_row(list_,static_cast<int>(row-rows_.begin()));
+        }
+        if(!grouping_.active() || groups_.empty() || groups_.size()!=group_members_.size()) return;
+        bool changed=false;
+        if(stopped>=0 && size_t(stopped)<groups_.size()) {
+            if(format_group_labels(group_members_[size_t(stopped)],located?playing_playlist:pfc::infinite_size,
+                                   located?playing_item:pfc::infinite_size,groups_[size_t(stopped)]))
+                changed=true;
+        }
+        if(located && playing_playlist==active_ && playing_item<items_.get_count()) {
+            int g=playing_group_;
+            if(g<0 || size_t(g)>=group_members_.size() || !std::binary_search(group_members_[size_t(g)].begin(),group_members_[size_t(g)].end(),playing_item))
+                g=find_group_for_item(playing_item);
+            if(g>=0 && g!=stopped && format_group_labels(group_members_[size_t(g)],playing_playlist,playing_item,groups_[size_t(g)]))
+                changed=true;
+        }
+        if(changed) modern_playlist::update_playlist_group_labels(list_,groups_);
+    }
     void build_rows() {
         clear_surface();
         rows_.clear(); row_data_.clear(); groups_.clear(); group_members_.clear(); group_ids_.clear();
+        playing_group_=-1; playing_group_item_=pfc::infinite_size; stopped_group_=-1;
         modern_playlist::group_position position{}; std::string previous;
         std::vector<modern_playlist::group_position> positions(items_.get_count());
         std::vector<std::vector<t_size>> members; std::vector<std::string> ids;
@@ -7342,14 +7629,10 @@ private:
                 // without, their two lines are centered as in a Default header.
                 const bool third=grouping_.header_rows>=3 && modern_playlist::has_group_third_line(pattern);
                 group.third_line=third;
-                // The formats show the group's track count and length only
-                // through %mp_group_track_count% and %mp_group_length%.
-                double seconds=0; for(auto track:tracks) seconds+=std::max(0.0,items_[track]->get_length());
-                modern_playlist::group_format_hook hook(tracks.size(),seconds);
-                std::wstring* labels[]={&group.l1,&group.r1,&group.l2,&group.r2,&group.l3,&group.r3};
-                for(int n=0;n<(third?6:4);++n) {
-                    if(modern_playlist::is_group_line_placeholder(*sources[n])) continue; // Kept blank.
-                    pfc::string8 text; items_[tracks.front()]->format_title(&hook,text,group_labels_[n],nullptr); *labels[n]=wide(text.c_str());
+                format_group_labels(tracks,located?playing_playlist:pfc::infinite_size,located?playing_item:pfc::infinite_size,group);
+                if(next_auto!=pfc::infinite_size && std::binary_search(tracks.begin(),tracks.end(),next_auto)) {
+                    playing_group_=static_cast<int>(groups_.size());
+                    playing_group_item_=next_auto;
                 }
                 groups_.push_back(std::move(group)); group_members_.push_back(tracks); group_ids_.push_back(ids[g]);
                 if(collapsed) continue;
@@ -7359,8 +7642,7 @@ private:
                 modern_playlist::playlist_row<metadb_handle_ptr> row;
                 row.row_index=rows_.size(); row.track_index=i; row.metadb=items_[i];
                 row.group_index=positions[i].group; row.track_index_in_group=in_group++;
-                const char* path=items_[i]->get_path();
-                row.tracktype=strstr(path,"://") && _strnicmp(path,"file://",7)?modern_playlist::track_kind::stream:modern_playlist::track_kind::file;
+                row.tracktype=is_stream_path(items_[i]->get_path())?modern_playlist::track_kind::stream:modern_playlist::track_kind::file;
                 rows_.push_back(i); row_data_.push_back(std::move(row));
             }
         }
@@ -7384,6 +7666,21 @@ private:
             if(std::find(group_members_[g].begin(),group_members_[g].end(),next_auto)!=group_members_[g].end()) {
                 playing_group=static_cast<int>(g); break;
             }
+        const int previous_playing_group=playing_group_;
+        const t_size previous_playing_item=playing_group_item_;
+        playing_group_=playing_group;
+        playing_group_item_=next_auto;
+        if(grouping_.active() && (previous_playing_group!=playing_group || (playing_group>=0 && previous_playing_item!=next_auto)) &&
+           groups_.size()==group_members_.size()) {
+            bool header_changed=false;
+            for(int g : {previous_playing_group,playing_group}) {
+                if(g>=0 && size_t(g)<groups_.size() &&
+                   format_group_labels(group_members_[size_t(g)],located?playlist:pfc::infinite_size,
+                                       located?item:pfc::infinite_size,groups_[size_t(g)]))
+                    header_changed=true;
+            }
+            if(header_changed) modern_playlist::update_playlist_group_labels(list_,groups_);
+        }
         modern_playlist::set_playlist_playing_group(list_,playing_group);
         const bool paused=play_control::get()->is_paused(); int playing_row=-1;
         const std::vector<size_t> empty;
@@ -7541,6 +7838,31 @@ private:
                 // Header height and fonts need neither re-filtering nor sorting.
                 grouping_.header_rows=state.groups.header_rows; grouping_.fonts=state.groups.fonts;
             }
+            bool broadcast_shared=false;
+            if(columns || !settings.deleted_column_ids.empty()) {
+                auto col_catalog=load_shared_columns();
+                if(modern_playlist::publish_column_catalog(col_catalog,collect_shared_columns(columns_),settings.deleted_column_ids,true)) {
+                    save_shared_columns(col_catalog);
+                    broadcast_shared=true;
+                }
+                if(settings.panel_changed) {
+                    bool dummy=false;
+                    modern_playlist::apply_column_catalog(col_catalog,columns_,dummy);
+                }
+                settings.deleted_column_ids.clear();
+            }
+            if(settings.groups_changed || settings.panel_changed || !settings.deleted_group_ids.empty()) {
+                auto grp_catalog=load_shared_groups();
+                if(modern_playlist::publish_group_catalog(grp_catalog,collect_shared_groups(grouping_.patterns),settings.deleted_group_ids,true)) {
+                    save_shared_groups(grp_catalog);
+                    broadcast_shared=true;
+                }
+                if(settings.panel_changed) {
+                    bool dummy=false;
+                    modern_playlist::apply_group_catalog(grp_catalog,grouping_,group_base_pattern_,dummy);
+                }
+                settings.deleted_group_ids.clear();
+            }
             compile_columns();
             if(reload || clear_covers) refresh_artwork(!reload,clear_covers);
             // Header items take their scaled widths again at a new zoom.
@@ -7550,6 +7872,7 @@ private:
             manager_.reveal(active_==pfc::infinite_size?-1:int(active_));
             update_arrows(); invalidate_all();
             if(settings.groups_changed && grouping_.active()) apply_group_sort();
+            if(broadcast_shared) broadcast_shared_catalogs(this);
             // Keep the staged baseline aligned with the layout produced by Apply.
             settings.state.columns=columns_; settings.state.groups=grouping_;
         };
@@ -7653,6 +7976,7 @@ private:
     }
     void on_items_modified_fromplayback(t_size playlist,const bit_array& mask,play_control::t_display_level) override {
         invalidate_metadata(playlist,mask);
+        if(playlist==active_) refresh_group_headers_for_mask(mask);
     }
     void on_items_replaced(t_size playlist,const bit_array&,const pfc::list_base_const_t<t_on_items_replaced_entry>&) override { if (playlist==active_) schedule(); }
     void on_playlist_locked(t_size,bool) override { schedule(); InvalidateRect(tabs_,nullptr,FALSE); }

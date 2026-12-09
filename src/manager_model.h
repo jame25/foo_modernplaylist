@@ -49,12 +49,18 @@ struct manager_geometry {
         for(size_t i=0;i<widths.size();++i) { if(x<edge+widths[i]/2) return int(i); edge+=widths[i]; }
         return int(widths.size());
     }
-    // Scroll just far enough to show the tab together with its flare padding.
-    void reveal(int index) {
+    // Scroll just far enough to show the tab together with its flare padding,
+    // or center the tab in the strip when requested (e.g. from the overflow list).
+    void reveal(int index,bool center=false) {
         if(index<0 || size_t(index)>=widths.size()) return;
         const int x=left(index);
-        if(x<padding) offset+=x-padding;
-        else if(x+widths[index]>viewport-padding) offset+=x+widths[index]-(viewport-padding);
+        if(center) {
+            if(widths[index]>viewport-2*padding) offset+=x-padding;
+            else offset+=x+widths[index]/2-viewport/2;
+        } else {
+            if(x<padding) offset+=x-padding;
+            else if(x+widths[index]>viewport-padding) offset+=x+widths[index]-(viewport-padding);
+        }
         clamp();
     }
 };

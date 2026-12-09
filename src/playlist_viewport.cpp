@@ -37,6 +37,7 @@ constexpr UINT invalidate_rows_message = WM_APP + 206;
 constexpr UINT resize_column_pair_message = WM_APP + 218;
 constexpr UINT get_anchor_message = WM_APP + 219, set_anchor_message = WM_APP + 220, center_row_message = WM_APP + 221;
 constexpr UINT measure_column_message = WM_APP + 222;
+constexpr UINT group_labels_message = WM_APP + 223;
 struct column_pair_widths { int left,right,left_width,right_width; };
 
 class viewport {
@@ -2134,6 +2135,23 @@ class viewport {
             hide_tooltip(); groups_=*reinterpret_cast<const std::vector<viewport_group>*>(lp);
             rebuild_group_layout(true); cache_.clear(); if(redraw_) layout(); invalidate_body(); return 0;
         }
+        case group_labels_message: {
+            const auto& next=*reinterpret_cast<const std::vector<viewport_group>*>(lp);
+            if(next.size()!=groups_.size()) return 0;
+            bool changed=false;
+            for(size_t i=0;i<groups_.size();++i) {
+                if(groups_[i].l1!=next[i].l1 || groups_[i].r1!=next[i].r1 ||
+                   groups_[i].l2!=next[i].l2 || groups_[i].r2!=next[i].r2 ||
+                   groups_[i].l3!=next[i].l3 || groups_[i].r3!=next[i].r3) {
+                    groups_[i].l1=next[i].l1; groups_[i].r1=next[i].r1;
+                    groups_[i].l2=next[i].l2; groups_[i].r2=next[i].r2;
+                    groups_[i].l3=next[i].l3; groups_[i].r3=next[i].r3;
+                    changed=true;
+                }
+            }
+            if(changed) invalidate_body();
+            return 0;
+        }
         case style_message: {
             scrollbar_.cancel();
             cancel_edit();
@@ -2231,6 +2249,7 @@ HWND create_playlist_viewport(HWND parent, HINSTANCE instance) {
 }
 void set_playlist_search(HWND w,const viewport_search& search) { SendMessageW(w,search_message,0,reinterpret_cast<LPARAM>(&search)); }
 void set_playlist_groups(HWND w,const std::vector<viewport_group>& groups) { SendMessageW(w,groups_message,0,reinterpret_cast<LPARAM>(&groups)); }
+void update_playlist_group_labels(HWND w,const std::vector<viewport_group>& groups) { SendMessageW(w,group_labels_message,0,reinterpret_cast<LPARAM>(&groups)); }
 void set_playlist_playback(HWND w,int row,bool paused) { SendMessageW(w,playback_message,static_cast<WPARAM>(row),paused); }
 void set_playlist_playing_group(HWND w,int group) { SendMessageW(w,playing_group_message,static_cast<WPARAM>(group),0); }
 void configure_playlist_viewport(HWND w,const viewport_style& style) { SendMessageW(w,style_message,0,reinterpret_cast<LPARAM>(&style)); }
