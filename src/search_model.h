@@ -24,6 +24,7 @@ struct search_settings {
     bool visible=true;
     unsigned field=0, scope=0, typing_field=1; // 1..7: metadata; search_field_count: group key.
     uint32_t color=0x0066d9ff; // COLORREF: warm yellow
+    bool compact_search_bar=false; // Hide the 5 right-side search controls and move field/scope/history to the search icon menu.
 };
 // Scope highlights to metadata supplied by the display format. Mixed-field
 // formats are conservative: a scoped query must never mark unrelated metadata.
@@ -63,6 +64,185 @@ inline uint32_t search_format_fields(const std::string& pattern) {
 }
 inline bool search_highlight_field(uint32_t fields,unsigned selected) {
     return selected==0 || (selected<search_field_count && fields==(1U<<selected));
+}
+// Extract a single metadata tag name for Search Mode quick-search expressions
+// (e.g. "artist", "album", "genre", "date", or a custom column's single %tag%).
+// Returns empty string when no single tag can be identified cleanly.
+inline std::string quick_search_tag_for_column(const std::string& pattern,const std::string& ref,bool secondary=false) {
+    if(!secondary) {
+        if(ref=="State" || ref=="Cover" || ref=="ArtistArt" || ref=="Index" || ref=="Mood" || ref=="Rating") return {};
+        if(ref=="Artist") return "artist";
+        if(ref=="Title") return "title";
+        if(ref=="Album") return "album";
+        if(ref=="Genre") return "genre";
+        if(ref=="AlbumArtist" || ref=="Album Artist") return "album artist";
+        if(ref=="Date") return "date";
+        if(ref=="Comment") return "comment";
+        if(ref=="Path") return "path";
+    }
+    // Group summary lines (%mp_group_track_count% / %mp_group_length%) render
+    // composite metadata + counts and are never single-tag search targets.
+    {
+        std::string lower=pattern;
+        for(auto& c:lower) if(c>='A' && c<='Z') c+=char('a'-'A');
+        if(lower.find("%mp_group_track_count%")!=std::string::npos ||
+           lower.find("%mp_group_length%")!=std::string::npos) return {};
+    }
+    const uint32_t known=search_format_fields(pattern);
+    if(known && (known&(known-1))==0) {
+        static constexpr const char* names[]={"","artist","title","album","genre","album artist","comment","path"};
+        for(unsigned i=1;i<search_field_count;++i) if(known==(1U<<i)) return names[i];
+    }
+    // Fall back to parsing a single %tag% or $meta(tag) reference in custom title formats.
+    // Also recognize common artist fallbacks such as $if2(%album artist%,%artist%).
+    std::vector<std::string> found_tags;
+    bool quoted=false;
+    for(size_t i=0;i<pattern.size();++i) {
+        if(pattern[i]=='\'') { quoted=!quoted; continue; }
+        if(quoted) continue;
+        if(pattern[i]=='/' && i+1<pattern.size() && pattern[i+1]=='/') {
+            i=pattern.find_first_of("\r\n",i); if(i==std::string::npos) break; continue;
+        }
+        std::string found;
+        if(pattern[i]=='%') {
+            const auto end=pattern.find('%',i+1); if(end==std::string::npos) break;
+            found=pattern.substr(i+1,end-i-1); i=end;
+        } else if(pattern[i]=='$') {
+            const auto end=pattern.find('(',i+1); if(end==std::string::npos) continue;
+            auto fn=pattern.substr(i+1,end-i-1);
+            for(auto& c:fn) if(c>='A' && c<='Z') c+=char('a'-'A');
+            if(fn!="meta" && fn!="meta_sep") continue;
+            auto stop=pattern.find_first_of(",)",end+1); if(stop==std::string::npos) continue;
+            auto name=pattern.substr(end+1,stop-end-1);
+            const auto first=name.find_first_not_of(" '\t"), last=name.find_last_not_of(" '\t");
+            if(first!=std::string::npos) found=name.substr(first,last-first+1);
+        }
+        if(found.empty()) continue;
+        for(auto& c:found) if(c>='A' && c<='Z') c+=char('a'-'A');
+        // Ignore playback/runtime helpers when identifying the semantic tag.
+        if(found=="isplaying" || found=="length" || found=="playback_time_remaining" || found=="filename_ext" || found=="filename") continue;
+        if(std::find(found_tags.begin(),found_tags.end(),found)==found_tags.end())
+            found_tags.push_back(std::move(found));
+    }
+    if(found_tags.size()==1) return found_tags.front();
+    if(found_tags.size()==2 &&
+       ((found_tags[0]=="album artist" && found_tags[1]=="artist") ||
+        (found_tags[0]=="artist" && found_tags[1]=="album artist"))) {
+        std::string lower=pattern;
+        for(auto& c:lower) if(c>='A' && c<='Z') c+=char('a'-'A');
+        if(lower.find("$if2(")!=std::string::npos || lower.find("$if3(")!=std::string::npos)
+            return found_tags.front();
+    }
+    return {};
+}
+// Format inline search match count with singular/plural unit.
+inline std::wstring format_search_match_count(size_t count) {
+    return std::to_wstring(count)+(count==1?L" item":L" items");
+}
+// Detect foobar2000 query syntax expressions (e.g. %artist% IS "Name",
+// $meta(artist) HAS "Name", or artist IS "Name") so they evaluate via the
+// query engine even when a specific search field is selected in the dropdown.
+inline bool is_query_syntax_expression(const std::wstring& query) {
+    auto ascii_lower=[](std::wstring s) {
+        for(auto& c:s) if(c>=L'A' && c<=L'Z') c+=wchar_t(L'a'-L'A');
+        return s;
+    };
+    auto is_known_field=[&](const std::wstring& tok) {
+        const auto low=ascii_lower(tok);
+        for(const auto* name:{L"artist",L"title",L"album",L"genre",L"date",L"year",L"comment",L"path",
+            L"filename",L"rating",L"composer",L"performer",L"codec",L"bitrate",L"channels",L"samplerate",
+            L"length",L"tracknumber",L"discnumber",L"play_count",L"last_played",L"first_played",L"added",
+            L"loved",L"mood"})
+            if(low==name) return true;
+        return false;
+    };
+    auto is_query_op=[](const std::wstring& tok) {
+        for(const auto* op:{L"IS",L"HAS",L"GREATER",L"LESS",L"EQUAL",L"PRESENT",L"MISSING",
+            L"BEFORE",L"AFTER",L"SINCE",L"DURING"})
+            if(tok==op) return true;
+        return false;
+    };
+    struct qtok { std::wstring text; bool quoted=false; };
+    std::vector<qtok> tokens;
+    for(size_t i=0;i<query.size();) {
+        while(i<query.size() && (query[i]==L' ' || query[i]==L'\t' || query[i]==L'\r' || query[i]==L'\n')) ++i;
+        if(i>=query.size()) break;
+        if(query[i]==L'"') {
+            std::wstring s; ++i;
+            while(i<query.size() && query[i]!=L'"') s+=query[i++];
+            if(i<query.size()) ++i;
+            tokens.push_back({std::move(s),true});
+            continue;
+        }
+        std::wstring word;
+        while(i<query.size() && query[i]!=L' ' && query[i]!=L'\t' && query[i]!=L'\r' && query[i]!=L'\n' && query[i]!=L'"') {
+            word+=query[i++];
+        }
+        // Check for %tag% reference outside quotes.
+        const size_t p1=word.find(L'%');
+        if(p1!=std::wstring::npos) {
+            const size_t p2=word.find(L'%',p1+1);
+            if(p2!=std::wstring::npos && p2>p1+1) return true;
+        }
+        // Check for $func( call outside quotes.
+        const size_t d1=word.find(L'$');
+        if(d1!=std::wstring::npos && d1+2<word.size()) {
+            const wchar_t c1=word[d1+1];
+            const bool letter=(c1>=L'a' && c1<=L'z') || (c1>=L'A' && c1<=L'Z') || c1==L'_';
+            if(letter && word.find(L'(',d1+2)!=std::wstring::npos) return true;
+        }
+        tokens.push_back({std::move(word),false});
+    }
+    for(size_t i=1;i<tokens.size();++i) {
+        if(tokens[i].quoted || !is_query_op(tokens[i].text)) continue;
+        const auto& prev=tokens[i-1];
+        if(!prev.quoted) {
+            std::wstring bare=prev.text;
+            while(!bare.empty() && bare.front()==L'(') bare.erase(bare.begin());
+            const bool next_quoted=(i+1<tokens.size() && tokens[i+1].quoted);
+            const bool unary_op=(tokens[i].text==L"PRESENT" || tokens[i].text==L"MISSING");
+            if(is_known_field(bare) && (next_quoted || unary_op)) return true;
+        }
+    }
+    return false;
+}
+// Build a foobar2000 query-syntax expression for Search Mode clicks.
+// Handles values containing double quotes safely by splitting into HAS clauses.
+inline std::wstring build_quick_search_query(const std::string& tag,const std::wstring& raw_value) {
+    size_t first=0, last=raw_value.size();
+    while(first<last && (raw_value[first]==L' ' || raw_value[first]==L'\t' || raw_value[first]==L'\r' || raw_value[first]==L'\n')) ++first;
+    while(last>first && (raw_value[last-1]==L' ' || raw_value[last-1]==L'\t' || raw_value[last-1]==L'\r' || raw_value[last-1]==L'\n')) --last;
+    if(first>=last) return {};
+    std::wstring value=raw_value.substr(first,last-first);
+    if(value==L"-" || value==L"?" || value==L"N/A") return {};
+    std::wstring wtag;
+    wtag.reserve(tag.size());
+    for(unsigned char ch:tag) wtag.push_back(wchar_t(ch));
+    const bool use_has=(tag=="date" || tag=="path");
+    if(value.find(L'"')==std::wstring::npos) {
+        if(wtag.empty()) return L"\""+value+L"\"";
+        return L"%"+wtag+L"% "+(use_has?L"HAS \"":L"IS \"")+value+L"\"";
+    }
+    // Split around embedded double quotes so the query always parses cleanly.
+    std::wstring query;
+    size_t pos=0;
+    while(pos<value.size()) {
+        const size_t q=value.find(L'"',pos);
+        const size_t end=q==std::wstring::npos?value.size():q;
+        std::wstring part=value.substr(pos,end-pos);
+        size_t a=0, b=part.size();
+        while(a<b && (part[a]==L' ' || part[a]==L'\t')) ++a;
+        while(b>a && (part[b-1]==L' ' || part[b-1]==L'\t')) --b;
+        if(a<b) {
+            if(!query.empty()) query+=L" AND ";
+            const auto seg=part.substr(a,b-a);
+            if(wtag.empty()) query+=L"\""+seg+L"\"";
+            else query+=L"%"+wtag+L"% HAS \""+seg+L"\"";
+        }
+        if(q==std::wstring::npos) break;
+        pos=q+1;
+    }
+    return query;
 }
 struct text_match { size_t start, length; };
 inline bool equal_search_text(const wchar_t* a,const wchar_t* b,size_t length) {

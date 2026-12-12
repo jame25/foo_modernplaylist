@@ -29,23 +29,36 @@ class scrollbar_control {
     void paint(HDC dc) {
         RECT bounds{}; GetClientRect(window_,&bounds);
         const bool artwork=paint_background_ && paint_background_(dc,bounds);
+        const COLORREF track_bg=blend(background_,foreground_,10);
         if(!artwork) {
-            SetDCBrushColor(dc,background_); FillRect(dc,&bounds,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+            SetDCBrushColor(dc,track_bg); FillRect(dc,&bounds,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+            if(bounds.right>bounds.left) {
+                RECT edge{0,0,1,bounds.bottom};
+                SetDCBrushColor(dc,blend(background_,foreground_,18));
+                FillRect(dc,&edge,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+            }
+        } else {
+            tint_artwork_gdi(dc,bounds,foreground_,10);
+            if(bounds.right>bounds.left) {
+                RECT edge{0,0,1,bounds.bottom};
+                tint_artwork_gdi(dc,edge,foreground_,24);
+            }
         }
         auto fill=[&](RECT r,scrollbar_part part,bool thumb) {
             const bool down=model_.pressed==part && (part==scrollbar_part::thumb || hover_==part);
             const int alpha=!enabled_?35:down?170:hover_==part?110:thumb?65:0;
             if(artwork) {
                 if(alpha) tint_artwork_gdi(dc,r,down?accent_:foreground_,unsigned(alpha));
-            } else {
-                SetDCBrushColor(dc,blend(background_,down?accent_:foreground_,alpha));
+            } else if(alpha) {
+                SetDCBrushColor(dc,blend(track_bg,down?accent_:foreground_,alpha));
                 FillRect(dc,&r,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
             }
         };
-        RECT up{0,0,model_.width,model_.arrow};
-        RECT down{0,model_.length-model_.arrow,model_.width,model_.length};
+        const int left_x=model_.width>1?1:0;
+        RECT up{left_x,0,model_.width,model_.arrow};
+        RECT down{left_x,model_.length-model_.arrow,model_.width,model_.length};
         fill(up,scrollbar_part::up,false); fill(down,scrollbar_part::down,false);
-        RECT thumb{1,model_.thumb_top(),std::max(1,model_.width-1),model_.thumb_top()+model_.thumb_length()};
+        RECT thumb{left_x,model_.thumb_top(),std::max(left_x,model_.width-1),model_.thumb_top()+model_.thumb_length()};
         fill(thumb,scrollbar_part::thumb,true);
         // Arrows take 65% of the foreground (166/255), the panel's other
         // icons' ink; disabled ones 60/255. Stroke follows the shared icon-weight rule.
@@ -53,8 +66,8 @@ class scrollbar_control {
         for(int direction:{-1,1}) {
             const RECT r=direction<0?up:down;
             const int radius=std::max(0,std::min(model_.width/4,model_.arrow/4));
-            if(radius>0) draw_smooth_chevron(dc,model_.width/2,(r.top+r.bottom)/2,radius,
-                stroke,direction>0,blend(background_,foreground_,enabled_?166:60));
+            if(radius>0) draw_smooth_chevron(dc,(r.left+r.right)/2,(r.top+r.bottom)/2,radius,
+                stroke,direction>0,blend(track_bg,foreground_,enabled_?166:60));
         }
     }
     void pointer(POINT point) {

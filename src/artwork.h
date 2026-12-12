@@ -329,4 +329,78 @@ inline std::shared_ptr<cover_pixels> artist_art_overlay(unsigned size,uint32_t t
     }
     return p;
 }
+// In ungrouped mode with compact rows (< 60 logical px), downscaled album covers
+// benefit from area-averaged soft filtering rather than sharp bilinear sampling,
+// which turns fine details and small cover text into aliased noise.
+inline bool should_soften_small_cover(bool grouped,int logical_row_height) noexcept {
+    return !grouped && logical_row_height>0 && logical_row_height<60;
+}
+inline double cover_corner_radius(double w,double h,unsigned dpi) noexcept {
+    const double s=std::max(1.0,double(dpi))/96.0;
+    const double side=std::min(w,h);
+    if(side<=0.0) return 0.0;
+    return std::min(side*0.25,std::clamp(side*0.10,3.0*s,6.0*s));
+}
+// Separable wide-tent area downsampler in premultiplied BGRA. Using a 1.25x
+// triangle radius eliminates downscale aliasing and gently softens high-frequency
+// edge noise without negative ringing lobes, keeping premultiplied alpha valid.
+inline std::shared_ptr<cover_pixels> resample_soft_cover(const cover_pixels& src,unsigned dst_w,unsigned dst_h) {
+    if(!src.width || !src.height || !dst_w || !dst_h || src.bgra.size()<size_t(src.width)*src.height*4) return {};
+    dst_w=std::clamp(dst_w,1U,4096U); dst_h=std::clamp(dst_h,1U,4096U);
+    std::vector<float> temp(size_t(dst_w)*src.height*4,0.0f);
+    const double scale_x=double(src.width)/double(dst_w);
+    const double rad_x=std::max(1.0,scale_x)*1.25;
+    for(unsigned dx=0;dx<dst_w;++dx) {
+        const double center=(dx+0.5)*scale_x-0.5;
+        const int first=std::max(0,int(std::floor(center-rad_x)));
+        const int last=std::min(int(src.width)-1,int(std::ceil(center+rad_x)));
+        double wsum=0.0;
+        for(int sx=first;sx<=last;++sx) {
+            const double w=std::max(0.0,1.0-std::abs(sx-center)/rad_x);
+            wsum+=w;
+        }
+        const float inv=wsum>0.0?float(1.0/wsum):1.0f;
+        for(unsigned y=0;y<src.height;++y) {
+            float b=0,g=0,r=0,a=0;
+            for(int sx=first;sx<=last;++sx) {
+                const float w=float(std::max(0.0,1.0-std::abs(sx-center)/rad_x))*inv;
+                const size_t si=(size_t(y)*src.width+unsigned(sx))*4;
+                b+=src.bgra[si]*w; g+=src.bgra[si+1]*w; r+=src.bgra[si+2]*w; a+=src.bgra[si+3]*w;
+            }
+            const size_t ti=(size_t(y)*dst_w+dx)*4;
+            temp[ti]=b; temp[ti+1]=g; temp[ti+2]=r; temp[ti+3]=a;
+        }
+    }
+    auto out=std::make_shared<cover_pixels>();
+    out->width=dst_w; out->height=dst_h;
+    out->bgra.resize(size_t(dst_w)*dst_h*4);
+    const double scale_y=double(src.height)/double(dst_h);
+    const double rad_y=std::max(1.0,scale_y)*1.25;
+    for(unsigned dy=0;dy<dst_h;++dy) {
+        const double center=(dy+0.5)*scale_y-0.5;
+        const int first=std::max(0,int(std::floor(center-rad_y)));
+        const int last=std::min(int(src.height)-1,int(std::ceil(center+rad_y)));
+        double wsum=0.0;
+        for(int sy=first;sy<=last;++sy) {
+            const double w=std::max(0.0,1.0-std::abs(sy-center)/rad_y);
+            wsum+=w;
+        }
+        const float inv=wsum>0.0?float(1.0/wsum):1.0f;
+        for(unsigned dx=0;dx<dst_w;++dx) {
+            float b=0,g=0,r=0,a=0;
+            for(int sy=first;sy<=last;++sy) {
+                const float w=float(std::max(0.0,1.0-std::abs(sy-center)/rad_y))*inv;
+                const size_t ti=(size_t(sy)*dst_w+dx)*4;
+                b+=temp[ti]*w; g+=temp[ti+1]*w; r+=temp[ti+2]*w; a+=temp[ti+3]*w;
+            }
+            const size_t di=(size_t(dy)*dst_w+dx)*4;
+            const unsigned ua=unsigned(std::clamp(int(std::lround(a)),0,255));
+            out->bgra[di]=static_cast<unsigned char>(std::clamp(int(std::lround(b)),0,int(ua)));
+            out->bgra[di+1]=static_cast<unsigned char>(std::clamp(int(std::lround(g)),0,int(ua)));
+            out->bgra[di+2]=static_cast<unsigned char>(std::clamp(int(std::lround(r)),0,int(ua)));
+            out->bgra[di+3]=static_cast<unsigned char>(ua);
+        }
+    }
+    return out;
+}
 }

@@ -72,9 +72,16 @@ inline std::wstring queue_position_text(const std::vector<size_t>& positions) {
 struct core_settings {
     bool enqueue_on_double_click = false;
     bool alternating = true, group_parity = false, extra_line = false, derived_extra_color = true;
+    bool center_single_line_extra = false; // Center single-line cells when Extra-line TF evaluates empty.
+    bool extra_line_full_font = false; // Keep extra-line text at 100% of main font size instead of 90%.
+    bool always_show_header_dividers = false; // Keep vertical column header separators visible even when not hovered.
+    bool search_mode = false; // Clicking searchable track fields executes a quick search.
+    bool chinese_tag_convert_menu = false; // Show Tags T->S / S->T inside Selection... submenu (off by default).
+    std::string chinese_tag_convert_fields = "title,artist,album,album artist,genre,copyright";
     bool tooltips = false, selected_tooltips = true, truncated_tooltips = false;
     bool show_column_lock_indicator = true;
     unsigned column_lock_indicator_style = 0; // 0: horizontal dot (·), 1: upper-right asterisk (*).
+    bool rounded_corners = false; // false: Square corners; true: Rounded corners across search, covers, buttons, drags, tooltips.
     bool thick_icon_strokes = false; // false: Normal (14px nominal, 2px at 150%); true: Thick (16px nominal, 2.5px at 150%).
     bool hide_tab_close = true; // Keep the playing-playlist speaker visible.
     bool tab_highlight_text = false, tab_underline = true, tab_separators = true;

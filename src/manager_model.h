@@ -5,10 +5,11 @@
 #include <string>
 namespace modern_playlist {
 struct manager_status_geometry { int count_width, button_width; };
-inline manager_status_geometry manager_status_layout(int width,int desired_button_width) {
+inline manager_status_geometry manager_status_layout(int width,int desired_button_width,int button_count=2) {
     width=std::max(0,width);
-    const int button=std::min(std::max(0,desired_button_width),width/3);
-    return {width-2*button,button};
+    button_count=std::max(1,button_count);
+    const int button=std::min(std::max(0,desired_button_width),width/(button_count+1));
+    return {width-button_count*button,button};
 }
 struct tab_list_slot { int left, right; };
 // Right-side horizontal span reserved for the overflow playlist button, aligned

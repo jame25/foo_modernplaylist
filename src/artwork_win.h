@@ -126,6 +126,50 @@ inline void tint_artwork_gdi(HDC dc,RECT r,COLORREF color,unsigned opacity) {
     pixel.bgra={GetBValue(color),GetGValue(color),GetRValue(color),255};
     draw_artwork_gdi(dc,pixel,r.left,r.top,r.right-r.left,r.bottom-r.top,opacity);
 }
+inline void fill_rounded_rect_gdi(HDC dc,RECT r,double radius,COLORREF color,unsigned opacity=255,
+    bool has_border=false,COLORREF border_color=0,unsigned border_opacity=255) {
+    const int w=r.right-r.left, h=r.bottom-r.top;
+    if(w<=0 || h<=0) return;
+    const auto pixels=rounded_rect_pixels(unsigned(w),unsigned(h),radius,color,opacity,has_border,border_color,border_opacity);
+    draw_artwork_gdi(dc,*pixels,r.left,r.top,w,h);
+}
+// Render a top-level popup window (drag box or hover tooltip) with 4x4-antialiased
+// rounded corners via UpdateLayeredWindow so corners stay smooth on Windows 10/11
+// and respect per-window alpha without jagged region clipping.
+template<class Paint>
+inline bool update_rounded_layered_window(HWND wnd,int x,int y,int w,int h,bool move,double radius,
+    COLORREF fill_color,bool has_border,COLORREF border_color,unsigned opacity,Paint&& paint_content) {
+    if(!wnd || w<=0 || h<=0) return false;
+    HDC screen=GetDC(nullptr);
+    if(!screen) return false;
+    HDC memory=CreateCompatibleDC(screen);
+    BITMAPINFO info{}; info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth=w; info.bmiHeader.biHeight=-h;
+    info.bmiHeader.biPlanes=1; info.bmiHeader.biBitCount=32; info.bmiHeader.biCompression=BI_RGB;
+    void* bits=nullptr;
+    HBITMAP bitmap=memory?CreateDIBSection(screen,&info,DIB_RGB_COLORS,&bits,nullptr,0):nullptr;
+    bool ok=false;
+    if(memory && bitmap && bits) {
+        const auto old=SelectObject(memory,bitmap);
+        const RECT bounds{0,0,w,h};
+        const int saved=SaveDC(memory);
+        SetDCBrushColor(memory,fill_color);
+        FillRect(memory,&bounds,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        paint_content(memory,bounds);
+        RestoreDC(memory,saved);
+        GdiFlush();
+        apply_rounded_popup_mask(static_cast<unsigned char*>(bits),unsigned(w),unsigned(h),radius,has_border,border_color);
+        POINT dst{x,y}, src{0,0};
+        SIZE sz{w,h};
+        BLENDFUNCTION blend{AC_SRC_OVER,0,BYTE(std::min(255U,opacity)),AC_SRC_ALPHA};
+        ok=UpdateLayeredWindow(wnd,screen,move?&dst:nullptr,&sz,memory,&src,0,&blend,ULW_ALPHA)!=FALSE;
+        SelectObject(memory,old);
+    }
+    if(bitmap) DeleteObject(bitmap);
+    if(memory) DeleteDC(memory);
+    ReleaseDC(nullptr,screen);
+    return ok;
+}
 inline void draw_smooth_chevron(HDC dc,int cx,int cy,int radius,double thickness,bool down,COLORREF color,bool horizontal=false) {
     const auto pixels=chevron_icon(radius,thickness,down,color,horizontal);
     draw_artwork_gdi(dc,*pixels,cx-int(pixels->width)/2,cy-int(pixels->height)/2,pixels->width,pixels->height);

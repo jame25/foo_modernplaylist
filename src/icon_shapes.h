@@ -48,6 +48,18 @@ inline std::shared_ptr<cover_pixels> search_action_icon(unsigned size,uint32_t c
         return std::abs(ring-.23*s)<=half || near_segment(x,y,{.585*s,.585*s},{.80*s,.80*s},half);
     });
 }
+// Status-bar Search Mode icon: a compact magnifier over an underline bar,
+// conveying clickable underlined quick-search text at the shared icon weight.
+inline std::shared_ptr<cover_pixels> search_mode_icon(unsigned size,uint32_t color,double stroke) {
+    size=std::clamp(size,1U,256U); stroke=std::clamp(stroke,.5,double(size));
+    const double s=size, half=stroke/2;
+    return sampled_icon(size,size,color,[&](double x,double y) {
+        const double dx=x-.43*s,dy=y-.37*s,ring=std::sqrt(dx*dx+dy*dy);
+        return std::abs(ring-.21*s)<=half ||
+            near_segment(x,y,{.58*s,.52*s},{.77*s,.71*s},half) ||
+            near_segment(x,y,{.18*s,.84*s},{.82*s,.84*s},half*.85);
+    });
+}
 // A one-logical-pixel check stroke at the standard 18px size. Fractional coverage
 // keeps the small indicator light, with the same proportions at every DPI/zoom.
 inline std::shared_ptr<cover_pixels> state_check_icon(unsigned size,uint32_t color) {
@@ -558,6 +570,172 @@ inline std::shared_ptr<cover_pixels> prohibited_cursor_pixels(unsigned size) {
         pixels->bgra[i+3]=static_cast<unsigned char>(a_sum/16);
     }
     return pixels;
+}
+
+// Fast 4x4-antialiased rounded rectangle fill (optional 1px inner border) in
+// premultiplied BGRA. Only corner/border pixels run subpixel sampling so wide
+// search bars and tooltips stay fast at every DPI.
+inline std::shared_ptr<cover_pixels> rounded_rect_pixels(unsigned width,unsigned height,double radius,uint32_t fill_color,
+    unsigned fill_opacity=255,bool has_border=false,uint32_t border_color=0,unsigned border_opacity=255) {
+    width=std::clamp(width,1U,4096U); height=std::clamp(height,1U,4096U);
+    radius=std::clamp(radius,0.0,std::min(width,height)/2.0);
+    fill_opacity=std::min(fill_opacity,255U);
+    border_opacity=std::min(border_opacity,255U);
+    auto pixels=std::make_shared<cover_pixels>();
+    pixels->width=width; pixels->height=height;
+    pixels->bgra.resize(size_t(width)*height*4);
+    const unsigned f_r=fill_color&255, f_g=(fill_color>>8)&255, f_b=(fill_color>>16)&255;
+    const unsigned b_r=border_color&255, b_g=(border_color>>8)&255, b_b=(border_color>>16)&255;
+    const unsigned char solid_b=static_cast<unsigned char>(f_b*fill_opacity/255);
+    const unsigned char solid_g=static_cast<unsigned char>(f_g*fill_opacity/255);
+    const unsigned char solid_r=static_cast<unsigned char>(f_r*fill_opacity/255);
+    const unsigned char solid_a=static_cast<unsigned char>(fill_opacity);
+    const double end_x=width-radius, end_y=height-radius;
+    const double inner_r=std::max(0.0,radius-1.0);
+    const double inner_end_x=width-1.0-inner_r, inner_end_y=height-1.0-inner_r;
+    const unsigned band=unsigned(std::ceil(radius))+2;
+    auto inside_outer=[&](double x,double y) {
+        if(x<0 || y<0 || x>=width || y>=height) return false;
+        const double dx=x<radius?radius-x:x>end_x?x-end_x:0.0;
+        const double dy=y<radius?radius-y:y>end_y?y-end_y:0.0;
+        return dx*dx+dy*dy<=radius*radius;
+    };
+    auto inside_inner=[&](double x,double y) {
+        if(x<1.0 || y<1.0 || x>=width-1.0 || y>=height-1.0) return false;
+        const double dx=x<1.0+inner_r?1.0+inner_r-x:x>inner_end_x?x-inner_end_x:0.0;
+        const double dy=y<1.0+inner_r?1.0+inner_r-y:y>inner_end_y?y-inner_end_y:0.0;
+        return dx*dx+dy*dy<=inner_r*inner_r;
+    };
+    for(unsigned y=0;y<height;++y) {
+        const bool y_edge=y<band || y+band>=height;
+        for(unsigned x=0;x<width;++x) {
+            const size_t i=(size_t(y)*width+x)*4;
+            const bool x_edge=x<band || x+band>=width;
+            if(!y_edge && !x_edge) {
+                pixels->bgra[i]=solid_b; pixels->bgra[i+1]=solid_g;
+                pixels->bgra[i+2]=solid_r; pixels->bgra[i+3]=solid_a;
+                continue;
+            }
+            if(!has_border && (!y_edge || !x_edge)) {
+                pixels->bgra[i]=solid_b; pixels->bgra[i+1]=solid_g;
+                pixels->bgra[i+2]=solid_r; pixels->bgra[i+3]=solid_a;
+                continue;
+            }
+            unsigned outer_cov=0, border_cov=0;
+            for(unsigned sy=0;sy<4;++sy) for(unsigned sx=0;sx<4;++sx) {
+                const double px=x+(sx+.5)/4.0, py=y+(sy+.5)/4.0;
+                if(inside_outer(px,py)) {
+                    ++outer_cov;
+                    if(has_border && !inside_inner(px,py)) ++border_cov;
+                }
+            }
+            if(!outer_cov) continue;
+            if(!has_border || !border_cov) {
+                const unsigned alpha=outer_cov*fill_opacity/16;
+                pixels->bgra[i]=static_cast<unsigned char>(f_b*alpha/255);
+                pixels->bgra[i+1]=static_cast<unsigned char>(f_g*alpha/255);
+                pixels->bgra[i+2]=static_cast<unsigned char>(f_r*alpha/255);
+                pixels->bgra[i+3]=static_cast<unsigned char>(alpha);
+            } else {
+                const unsigned fill_cov=outer_cov-border_cov;
+                const unsigned fa=fill_cov*fill_opacity/16;
+                const unsigned ba=border_cov*border_opacity/16;
+                const unsigned ta=std::min(255U,fa+ba);
+                pixels->bgra[i]=static_cast<unsigned char>(std::min(255U,(f_b*fa+b_b*ba)/255));
+                pixels->bgra[i+1]=static_cast<unsigned char>(std::min(255U,(f_g*fa+b_g*ba)/255));
+                pixels->bgra[i+2]=static_cast<unsigned char>(std::min(255U,(f_r*fa+b_r*ba)/255));
+                pixels->bgra[i+3]=static_cast<unsigned char>(ta);
+            }
+        }
+    }
+    return pixels;
+}
+
+// Apply a 4x4-antialiased rounded corner alpha mask (and optional 1px inner
+// border) in-place to a top-down 32bpp BGRA popup surface painted with GDI/D2D.
+// Interior pixels receive full alpha (fixing GDI text alpha-zeroing); corner
+// pixels are premultiplied cleanly for UpdateLayeredWindow(ULW_ALPHA).
+inline void apply_rounded_popup_mask(unsigned char* bgra,unsigned width,unsigned height,double radius,
+    bool has_border=false,uint32_t border_color=0) {
+    if(!bgra || !width || !height) return;
+    radius=std::clamp(radius,0.0,std::min(width,height)/2.0);
+    const unsigned b_r=border_color&255, b_g=(border_color>>8)&255, b_b=(border_color>>16)&255;
+    const double end_x=width-radius, end_y=height-radius;
+    const double inner_r=std::max(0.0,radius-1.0);
+    const double inner_end_x=width-1.0-inner_r, inner_end_y=height-1.0-inner_r;
+    const unsigned band=unsigned(std::ceil(radius))+2;
+    auto inside_outer=[&](double x,double y) {
+        if(x<0 || y<0 || x>=width || y>=height) return false;
+        const double dx=x<radius?radius-x:x>end_x?x-end_x:0.0;
+        const double dy=y<radius?radius-y:y>end_y?y-end_y:0.0;
+        return dx*dx+dy*dy<=radius*radius;
+    };
+    auto inside_inner=[&](double x,double y) {
+        if(x<1.0 || y<1.0 || x>=width-1.0 || y>=height-1.0) return false;
+        const double dx=x<1.0+inner_r?1.0+inner_r-x:x>inner_end_x?x-inner_end_x:0.0;
+        const double dy=y<1.0+inner_r?1.0+inner_r-y:y>inner_end_y?y-inner_end_y:0.0;
+        return dx*dx+dy*dy<=inner_r*inner_r;
+    };
+    for(unsigned y=0;y<height;++y) {
+        const bool y_edge=y<band || y+band>=height;
+        for(unsigned x=0;x<width;++x) {
+            const size_t i=(size_t(y)*width+x)*4;
+            const bool x_edge=x<band || x+band>=width;
+            if(!y_edge && !x_edge) { bgra[i+3]=255; continue; }
+            if(!has_border && (!y_edge || !x_edge)) { bgra[i+3]=255; continue; }
+            unsigned outer_cov=0, border_cov=0;
+            for(unsigned sy=0;sy<4;++sy) for(unsigned sx=0;sx<4;++sx) {
+                const double px=x+(sx+.5)/4.0, py=y+(sy+.5)/4.0;
+                if(inside_outer(px,py)) {
+                    ++outer_cov;
+                    if(has_border && !inside_inner(px,py)) ++border_cov;
+                }
+            }
+            if(!outer_cov) {
+                bgra[i]=bgra[i+1]=bgra[i+2]=bgra[i+3]=0;
+                continue;
+            }
+            unsigned pr=bgra[i+2], pg=bgra[i+1], pb=bgra[i];
+            if(has_border && border_cov) {
+                // Blend border over the interior pixel proportionally within the covered subpixels.
+                pb=(pb*(outer_cov-border_cov)+b_b*border_cov+outer_cov/2)/outer_cov;
+                pg=(pg*(outer_cov-border_cov)+b_g*border_cov+outer_cov/2)/outer_cov;
+                pr=(pr*(outer_cov-border_cov)+b_r*border_cov+outer_cov/2)/outer_cov;
+            }
+            const unsigned alpha=outer_cov*255/16;
+            bgra[i]=static_cast<unsigned char>((pb*alpha+127)/255);
+            bgra[i+1]=static_cast<unsigned char>((pg*alpha+127)/255);
+            bgra[i+2]=static_cast<unsigned char>((pr*alpha+127)/255);
+            bgra[i+3]=static_cast<unsigned char>(alpha);
+        }
+    }
+}
+
+// Clip a premultiplied BGRA image (such as a cover thumbnail in GDI mode) to a
+// 4x4-antialiased rounded rectangle in-place, preserving existing alpha.
+inline void clip_rounded_corners_premul(cover_pixels& pixels,double radius) {
+    if(!pixels.width || !pixels.height || pixels.bgra.size()<size_t(pixels.width)*pixels.height*4) return;
+    radius=std::clamp(radius,0.0,std::min(pixels.width,pixels.height)/2.0);
+    if(radius<=0.0) return;
+    const double end_x=pixels.width-radius, end_y=pixels.height-radius;
+    const unsigned band=unsigned(std::ceil(radius))+1;
+    auto inside=[&](double x,double y) {
+        const double dx=x<radius?radius-x:x>end_x?x-end_x:0.0;
+        const double dy=y<radius?radius-y:y>end_y?y-end_y:0.0;
+        return dx*dx+dy*dy<=radius*radius;
+    };
+    for(unsigned y=0;y<pixels.height;++y) {
+        if(y>=band && y+band<pixels.height) continue;
+        for(unsigned x=0;x<pixels.width;++x) {
+            if(x>=band && x+band<pixels.width) continue;
+            unsigned cov=0;
+            for(unsigned sy=0;sy<4;++sy) for(unsigned sx=0;sx<4;++sx)
+                if(inside(x+(sx+.5)/4.0,y+(sy+.5)/4.0)) ++cov;
+            if(cov==16) continue;
+            const size_t i=(size_t(y)*pixels.width+x)*4;
+            for(int c=0;c<4;++c) pixels.bgra[i+c]=static_cast<unsigned char>((unsigned(pixels.bgra[i+c])*cov+8)/16);
+        }
+    }
 }
 
 }

@@ -31,36 +31,40 @@ FONT 9, "Segoe UI"
 BEGIN
  LTEXT "Double-click", -1, 10, 8, 125, 12
  COMBOBOX IDC_DOUBLE_CLICK, 145, 6, 173, 50, CBS_DROPDOWNLIST | WS_TABSTOP
- LTEXT "Selection opacity (0-255)", -1, 10, 25, 130, 12
- EDITTEXT IDC_SELECTION_ALPHA, 145, 23, 50, 14, ES_NUMBER | ES_AUTOHSCROLL
- LTEXT "Focus outline opacity (0-255)", -1, 10, 42, 130, 12
- EDITTEXT IDC_FOCUS_ALPHA, 145, 40, 50, 14, ES_NUMBER | ES_AUTOHSCROLL
- AUTOCHECKBOX "Alternate row colors", IDC_ALTERNATING, 10, 57, 180, 12
- AUTOCHECKBOX "Show Row Extra-Line Infos", IDC_EXTRA_LINE, 10, 71, 210, 12
- AUTOCHECKBOX "Show column lock indicator", IDC_COLUMN_LOCK_INDICATOR, 10, 85, 210, 12
- LTEXT "Icon stroke weight", -1, 10, 103, 125, 12
- COMBOBOX IDC_ICON_STROKE_WEIGHT, 145, 100, 173, 50, CBS_DROPDOWNLIST | WS_TABSTOP
- LTEXT "Rating style", -1, 10, 120, 48, 12
- COMBOBOX IDC_RATING_STYLE, 61, 117, 101, 50, CBS_DROPDOWNLIST | WS_TABSTOP
- LTEXT "Spacing", -1, 176, 120, 39, 12
- COMBOBOX IDC_RATING_SPACING, 220, 117, 98, 50, CBS_DROPDOWNLIST | WS_TABSTOP
- LTEXT "Minimum row height", -1, 10, 136, 80, 12
- LTEXT "(1-300, text always fits; group headers keep their height)", -1, 92, 136, 226, 12
- AUTOCHECKBOX "Ungrouped", IDC_MIN_ROW_HEIGHT_ENABLED, 10, 151, 70, 12
- EDITTEXT IDC_MIN_ROW_HEIGHT, 82, 149, 30, 14, ES_NUMBER | ES_AUTOHSCROLL
- LTEXT "px", -1, 116, 151, 28, 12
- AUTOCHECKBOX "Grouped", IDC_GROUP_MIN_ROW_HEIGHT_ENABLED, 152, 151, 70, 12
- EDITTEXT IDC_GROUP_MIN_ROW_HEIGHT, 224, 149, 30, 14, ES_NUMBER | ES_AUTOHSCROLL
- LTEXT "px", -1, 258, 151, 28, 12
- AUTOCHECKBOX "Show tooltips for truncated text", IDC_TRUNCATED_TOOLTIPS, 10, 169, 220, 12
- AUTOCHECKBOX "Enable track info hover tooltips", IDC_TOOLTIPS, 10, 186, 146, 12
- COMBOBOX IDC_SELECTED_TOOLTIPS, 160, 183, 158, 50, CBS_DROPDOWNLIST | WS_TABSTOP
- LTEXT "Dwell (ms)", -1, 10, 204, 48, 12
- EDITTEXT IDC_TOOLTIP_DELAY, 61, 201, 45, 14, ES_NUMBER | ES_AUTOHSCROLL
- LTEXT "Tooltip opacity", -1, 126, 204, 62, 12
- EDITTEXT IDC_TOOLTIP_ALPHA, 192, 201, 45, 14, ES_NUMBER | ES_AUTOHSCROLL
- LTEXT "Tooltip title format (Enter inserts a new line)", -1, 10, 220, 308, 12
- EDITTEXT IDC_TOOLTIP_PATTERN, 10, 233, 308, 40, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL
+ LTEXT "Selection opacity (0-255)", -1, 10, 24, 130, 12
+ EDITTEXT IDC_SELECTION_ALPHA, 145, 22, 50, 14, ES_NUMBER | ES_AUTOHSCROLL
+ LTEXT "Focus outline opacity (0-255)", -1, 10, 40, 130, 12
+ EDITTEXT IDC_FOCUS_ALPHA, 145, 38, 50, 14, ES_NUMBER | ES_AUTOHSCROLL
+ AUTOCHECKBOX "Alternate row colors", IDC_ALTERNATING, 10, 54, 180, 11
+ AUTOCHECKBOX "Show Row Extra-Line Infos", IDC_EXTRA_LINE, 10, 66, 130, 11
+ AUTOCHECKBOX "Use full font size for extra line", IDC_EXTRA_LINE_FULL_FONT, 145, 66, 173, 11
+ AUTOCHECKBOX "Center single-line text when Extra-line TF is empty", IDC_CENTER_SINGLE_EXTRA, 22, 78, 296, 11
+ AUTOCHECKBOX "Show column lock indicator", IDC_COLUMN_LOCK_INDICATOR, 10, 90, 210, 11
+ LTEXT "Corner style", -1, 10, 106, 125, 12
+ COMBOBOX IDC_CORNER_STYLE, 145, 103, 173, 50, CBS_DROPDOWNLIST | WS_TABSTOP
+ LTEXT "Icon stroke weight", -1, 10, 122, 125, 12
+ COMBOBOX IDC_ICON_STROKE_WEIGHT, 145, 119, 173, 50, CBS_DROPDOWNLIST | WS_TABSTOP
+ LTEXT "Rating style", -1, 10, 138, 48, 12
+ COMBOBOX IDC_RATING_STYLE, 61, 135, 101, 50, CBS_DROPDOWNLIST | WS_TABSTOP
+ LTEXT "Spacing", -1, 176, 138, 39, 12
+ COMBOBOX IDC_RATING_SPACING, 220, 135, 98, 50, CBS_DROPDOWNLIST | WS_TABSTOP
+ LTEXT "Minimum row height", -1, 10, 152, 80, 11
+ LTEXT "(1-300, text always fits; group headers keep their height)", -1, 92, 152, 226, 11
+ AUTOCHECKBOX "Ungrouped", IDC_MIN_ROW_HEIGHT_ENABLED, 10, 165, 70, 12
+ EDITTEXT IDC_MIN_ROW_HEIGHT, 82, 163, 30, 14, ES_NUMBER | ES_AUTOHSCROLL
+ LTEXT "px", -1, 116, 165, 28, 12
+ AUTOCHECKBOX "Grouped", IDC_GROUP_MIN_ROW_HEIGHT_ENABLED, 152, 165, 70, 12
+ EDITTEXT IDC_GROUP_MIN_ROW_HEIGHT, 224, 163, 30, 14, ES_NUMBER | ES_AUTOHSCROLL
+ LTEXT "px", -1, 258, 165, 28, 12
+ AUTOCHECKBOX "Show tooltips for truncated text", IDC_TRUNCATED_TOOLTIPS, 10, 180, 220, 11
+ AUTOCHECKBOX "Enable track info hover tooltips", IDC_TOOLTIPS, 10, 195, 146, 12
+ COMBOBOX IDC_SELECTED_TOOLTIPS, 160, 192, 158, 50, CBS_DROPDOWNLIST | WS_TABSTOP
+ LTEXT "Dwell (ms)", -1, 10, 212, 48, 12
+ EDITTEXT IDC_TOOLTIP_DELAY, 61, 209, 45, 14, ES_NUMBER | ES_AUTOHSCROLL
+ LTEXT "Tooltip opacity", -1, 126, 212, 62, 12
+ EDITTEXT IDC_TOOLTIP_ALPHA, 192, 209, 45, 14, ES_NUMBER | ES_AUTOHSCROLL
+ LTEXT "Tooltip title format (Enter inserts a new line)", -1, 10, 226, 308, 11
+ EDITTEXT IDC_TOOLTIP_PATTERN, 10, 238, 308, 36, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL
 END
 
 IDD_AUTOPLAYLIST DIALOGEX 0,0,360,165
@@ -109,40 +113,42 @@ BEGIN
 
 END
 
-IDD_PANEL_COLUMNS DIALOGEX 0, 0, 330, 412
+IDD_PANEL_COLUMNS DIALOGEX 0, 0, 330, 440
 STYLE DS_SETFONT | DS_CONTROL | WS_CHILD | WS_VSCROLL
 EXSTYLE WS_EX_CONTROLPARENT
 FONT 9, "Segoe UI"
 BEGIN
- LTEXT "Columns shared by every playlist in this panel, in name order", -1, 10, 8, 298, 12
- LISTBOX IDC_SETTINGS_LIST, 10, 22, 214, 92, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_BORDER | WS_TABSTOP
- PUSHBUTTON "New column", IDC_SETTINGS_ADD, 232, 22, 76, 16
- PUSHBUTTON "Copy column", IDC_SETTINGS_COPY, 232, 42, 76, 16
- PUSHBUTTON "Delete column", IDC_SETTINGS_DELETE, 232, 62, 76, 16
- PUSHBUTTON "Reset columns", IDC_SETTINGS_RESET, 232, 82, 76, 16
- GROUPBOX "Selected column", -1, 10, 120, 298, 284
- AUTOCHECKBOX "Show this column", IDC_COLUMN_VISIBLE, 18, 134, 200, 12
- LTEXT "Title", -1, 18, 154, 72, 12
- EDITTEXT IDC_TITLE, 94, 152, 206, 14, ES_AUTOHSCROLL
- LTEXT "Title format", -1, 18, 174, 72, 12
- EDITTEXT IDC_PATTERN, 94, 172, 206, 14, ES_AUTOHSCROLL
- LTEXT "Extra-line TF", -1, 18, 194, 72, 12
- EDITTEXT IDC_SECONDARY, 94, 192, 206, 14, ES_AUTOHSCROLL
- LTEXT "Sort format", -1, 18, 214, 72, 12
- EDITTEXT IDC_SORT_PATTERN, 94, 212, 206, 14, ES_AUTOHSCROLL
- LTEXT "Semantic ref", -1, 18, 234, 72, 12
- EDITTEXT IDC_REF, 94, 232, 206, 14, ES_AUTOHSCROLL
- LTEXT "Alignment", -1, 18, 254, 72, 12
- COMBOBOX IDC_ALIGN, 94, 252, 100, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
- LTEXT "Width weight (%)", -1, 18, 274, 74, 12
- EDITTEXT IDC_PERCENT, 94, 272, 50, 14, ES_NUMBER | ES_AUTOHSCROLL
- AUTOCHECKBOX "Lock column width", IDC_COLUMN_LOCK_WIDTH, 18, 294, 114, 12
- LTEXT "Column width (px)", IDC_COLUMN_WIDTH_LABEL, 138, 295, 82, 12
- EDITTEXT IDC_COLUMN_FIXED_WIDTH, 224, 292, 50, 14, ES_NUMBER | ES_AUTOHSCROLL
- LTEXT "Preview (focused track)", -1, 18, 314, 150, 12
- EDITTEXT IDC_TF_PREVIEW, 18, 328, 282, 44, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
- PUSHBUTTON "Title formatting help", IDC_TF_HELP, 18, 380, 112, 16
- LTEXT "Drag column headers to reorder them.", -1, 138, 384, 162, 12
+ LTEXT "Columns shared by every playlist in this panel (click checkboxes to toggle)", -1, 10, 8, 298, 12
+ CONTROL "", IDC_SETTINGS_LIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 10, 22, 298, 100
+ PUSHBUTTON "New column", IDC_SETTINGS_ADD, 10, 126, 71, 16
+ PUSHBUTTON "Copy column", IDC_SETTINGS_COPY, 85, 126, 71, 16
+ PUSHBUTTON "Delete column", IDC_SETTINGS_DELETE, 160, 126, 72, 16
+ PUSHBUTTON "Reset columns", IDC_SETTINGS_RESET, 236, 126, 72, 16
+ GROUPBOX "Selected column", -1, 10, 148, 298, 284
+ AUTOCHECKBOX "Show in ungrouped", IDC_COLUMN_VISIBLE, 18, 162, 92, 12
+ AUTOCHECKBOX "Show in grouped", IDC_COLUMN_VISIBLE_GROUPED, 114, 162, 86, 12
+ AUTOCHECKBOX "Show in sort menu", IDC_COLUMN_SHOW_IN_SORT, 204, 162, 96, 12
+ LTEXT "Title", -1, 18, 182, 72, 12
+ EDITTEXT IDC_TITLE, 94, 180, 206, 14, ES_AUTOHSCROLL
+ LTEXT "Title format", -1, 18, 202, 72, 12
+ EDITTEXT IDC_PATTERN, 94, 200, 206, 14, ES_AUTOHSCROLL
+ LTEXT "Extra-line TF", -1, 18, 222, 72, 12
+ EDITTEXT IDC_SECONDARY, 94, 220, 206, 14, ES_AUTOHSCROLL
+ LTEXT "Sort format", -1, 18, 242, 72, 12
+ EDITTEXT IDC_SORT_PATTERN, 94, 240, 206, 14, ES_AUTOHSCROLL
+ LTEXT "Semantic ref", -1, 18, 262, 72, 12
+ EDITTEXT IDC_REF, 94, 260, 206, 14, ES_AUTOHSCROLL
+ LTEXT "Alignment", -1, 18, 282, 72, 12
+ COMBOBOX IDC_ALIGN, 94, 280, 100, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+ LTEXT "Width weight (%)", -1, 18, 302, 74, 12
+ EDITTEXT IDC_PERCENT, 94, 300, 50, 14, ES_NUMBER | ES_AUTOHSCROLL
+ AUTOCHECKBOX "Lock column width", IDC_COLUMN_LOCK_WIDTH, 18, 322, 114, 12
+ LTEXT "Column width (px)", IDC_COLUMN_WIDTH_LABEL, 138, 323, 82, 12
+ EDITTEXT IDC_COLUMN_FIXED_WIDTH, 224, 320, 50, 14, ES_NUMBER | ES_AUTOHSCROLL
+ LTEXT "Preview (focused track)", -1, 18, 342, 150, 12
+ EDITTEXT IDC_TF_PREVIEW, 18, 356, 282, 44, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
+ PUSHBUTTON "Title formatting help", IDC_TF_HELP, 18, 408, 112, 16
+ LTEXT "Drag column headers to reorder them.", -1, 138, 412, 162, 12
 END
 
 IDD_PANEL_GROUPS DIALOGEX 0, 0, 330, 566
@@ -221,24 +227,31 @@ BEGIN
  LTEXT "The highlight color applies to active text and underlines. Uncheck custom color to follow the host highlight color. Drop targets always show an underline.", -1, 10, 220, 308, 36
 END
 
-IDD_PANEL_ADVANCED DIALOGEX 0, 0, 330, 278
-STYLE DS_SETFONT | DS_CONTROL | WS_CHILD
+IDD_PANEL_ADVANCED DIALOGEX 0, 0, 330, 356
+STYLE DS_SETFONT | DS_CONTROL | WS_CHILD | WS_VSCROLL
 EXSTYLE WS_EX_CONTROLPARENT
 FONT 9, "Segoe UI"
 BEGIN
- GROUPBOX "Mouse and touchpad", -1, 6, 4, 318, 104
- AUTOCHECKBOX "Zoom with Ctrl+mouse wheel and touchpad pinch", IDC_WHEEL_ZOOM, 16, 17, 298, 12
- LTEXT "Changes the panel's zoom from 50% to 250% while it has focus. Windows sends a touchpad pinch as Ctrl+mouse wheel, so this setting covers both; it is off by default so that a pinch does not resize the panel by accident. The current zoom is kept either way.", -1, 28, 33, 286, 44
- LTEXT "Panel zoom: 100%", IDC_ZOOM_LEVEL, 28, 85, 180, 12
- PUSHBUTTON "Reset zoom to 100%", IDC_ZOOM_RESET, 214, 82, 100, 16
- GROUPBOX "Group header fields", -1, 6, 114, 318, 118
- LTEXT "Group header formats on the Groups page can use these fields in any line. Select a field in its box to copy it.", -1, 16, 127, 298, 20
- EDITTEXT IDC_GROUP_COUNT_FIELD, 16, 150, 110, 14, ES_READONLY | ES_AUTOHSCROLL
- LTEXT "The number of tracks in the group; with a search, only those it shows", -1, 132, 152, 182, 20
- EDITTEXT IDC_GROUP_LENGTH_FIELD, 16, 174, 110, 14, ES_READONLY | ES_AUTOHSCROLL
- LTEXT "Their total length, such as 45:07", -1, 132, 176, 182, 20
- LTEXT "The built-in Bottom right format, shown as FLAC | 12 tracks | 45:07", -1, 16, 198, 298, 12
- EDITTEXT IDC_GROUP_SUMMARY_FIELD, 16, 212, 298, 14, ES_READONLY | ES_AUTOHSCROLL
+ GROUPBOX "Mouse and touchpad", -1, 6, 4, 302, 104
+ AUTOCHECKBOX "Zoom with Ctrl+mouse wheel and touchpad pinch", IDC_WHEEL_ZOOM, 16, 17, 282, 12
+ LTEXT "Changes the panel's zoom from 50% to 250% while it has focus. Windows sends a touchpad pinch as Ctrl+mouse wheel, so this setting covers both; it is off by default so that a pinch does not resize the panel by accident. The current zoom is kept either way.", -1, 28, 33, 270, 44
+ LTEXT "Panel zoom: 100%", IDC_ZOOM_LEVEL, 28, 85, 164, 12
+ PUSHBUTTON "Reset zoom to 100%", IDC_ZOOM_RESET, 198, 82, 100, 16
+ GROUPBOX "Appearance", -1, 6, 114, 302, 32
+ AUTOCHECKBOX "Always show vertical column header separators", IDC_ALWAYS_HEADER_DIVIDERS, 16, 127, 282, 12
+ GROUPBOX "Chinese tag conversion", -1, 6, 152, 302, 74
+ AUTOCHECKBOX "Show Tags T->S / S->T in Selection menu", IDC_CHINESE_TAG_MENU, 16, 165, 282, 12
+ LTEXT "Fields to convert (comma-separated):", -1, 16, 183, 282, 12
+ EDITTEXT IDC_CHINESE_TAG_FIELDS, 16, 197, 282, 14, ES_AUTOHSCROLL | WS_TABSTOP
+ LTEXT "Automatically skips non-Chinese, Japanese Kana, and Korean Hangul text.", -1, 16, 213, 282, 10
+ GROUPBOX "Group header fields", -1, 6, 232, 302, 118
+ LTEXT "Group header formats on the Groups page can use these fields in any line. Select a field in its box to copy it.", -1, 16, 245, 282, 20
+ EDITTEXT IDC_GROUP_COUNT_FIELD, 16, 268, 110, 14, ES_READONLY | ES_AUTOHSCROLL
+ LTEXT "The number of tracks in the group; with a search, only those it shows", -1, 132, 270, 166, 20
+ EDITTEXT IDC_GROUP_LENGTH_FIELD, 16, 292, 110, 14, ES_READONLY | ES_AUTOHSCROLL
+ LTEXT "Their total length, such as 45:07", -1, 132, 294, 166, 20
+ LTEXT "The built-in Bottom right format, shown as FLAC | 12 tracks | 45:07", -1, 16, 316, 282, 12
+ EDITTEXT IDC_GROUP_SUMMARY_FIELD, 16, 330, 282, 14, ES_READONLY | ES_AUTOHSCROLL
 END
 
 IDD_PANEL_SEARCH DIALOGEX 0, 0, 330, 278
@@ -248,10 +261,12 @@ FONT 9, "Segoe UI"
 BEGIN
  LTEXT "Typing search field", -1, 10, 12, 118, 12
  COMBOBOX IDC_TYPING_FIELD, 136, 9, 182, 126, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
- LTEXT "Type while the playlist has focus to jump to the first matching track. Artist is the default; the overlay clears after one second of inactivity.", -1, 10, 38, 308, 36
- LTEXT "Ctrl+F focuses the search box. The search box filters the current playlist, or searches the media library, using its field and scope selectors.", -1, 10, 86, 308, 36
- LTEXT "The magnifying glass becomes a clear button when the box contains text. Clicking X clears the query immediately.", -1, 10, 134, 308, 30
- LTEXT "Highlight color", -1, 10, 174, 96, 12
- PUSHBUTTON "Highlight color...", IDC_SEARCH_HIGHLIGHT_COLOR, 110, 171, 96, 16
- PUSHBUTTON "Reset highlight color", IDC_SEARCH_HIGHLIGHT_RESET, 212, 171, 106, 16
+ LTEXT "Type while the playlist has focus to jump to the first matching track. Artist is the default; the overlay clears after one second of inactivity.", -1, 10, 36, 308, 32
+ LTEXT "Ctrl+F focuses the search box. Press Enter to execute or refresh the search immediately.", -1, 10, 74, 308, 22
+ LTEXT "The magnifying glass becomes a clear button when the box contains text. Clicking X clears the query immediately.", -1, 10, 102, 308, 26
+ AUTOCHECKBOX "Compact search bar (hide right-side controls)", IDC_COMPACT_SEARCH_BAR, 10, 136, 308, 12
+ LTEXT "Hides the field, scope, view, and sort buttons. Click the search icon to switch field, scope, or access search history.", -1, 22, 151, 296, 22
+ LTEXT "Highlight color", -1, 10, 184, 96, 12
+ PUSHBUTTON "Highlight color...", IDC_SEARCH_HIGHLIGHT_COLOR, 110, 181, 96, 16
+ PUSHBUTTON "Reset highlight color", IDC_SEARCH_HIGHLIGHT_RESET, 212, 181, 106, 16
 END

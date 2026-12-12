@@ -17,6 +17,9 @@ struct viewport_style {
     int row_height = 30, header_height = 31, padding = 6;
     COLORREF row = 0, alternate = 0, text = 0, selection = 0, selected_text = 0, focus = 0;
     bool alternating = true, group_parity = false, extra_line = false, derived_extra_color = true;
+    bool center_single_line_extra = false;
+    bool extra_line_full_font = false;
+    bool search_mode = false;
     unsigned selection_alpha = 255, focus_alpha = 255, tooltip_delay = 650, tooltip_alpha = 255;
     bool tooltips = false, enqueue_default = false, selected_tooltips = true, truncated_tooltips = false;
     COLORREF secondary = 0;
@@ -25,6 +28,8 @@ struct viewport_style {
     bool show_scrollbar=true;
     unsigned scrollbar_dpi=96;
     bool thick_icon_strokes=false;
+    bool rounded_corners=false;
+    int logical_row_height=30;
     bool rating_dots=false;
     int rating_pitch=18;
     float rating_shadow_offset=.5f; // Physical pixels; quarter-pixel precision.
@@ -60,6 +65,7 @@ struct viewport_cell_request {
     special_column special = special_column::none;
     bool cover=false, artist=false;
     uint32_t primary_fields=0, secondary_fields=0;
+    bool primary_searchable=false, secondary_searchable=false;
 };
 inline constexpr UINT viewport_row_cover=0x80001009;
 struct viewport_cover_request { NMHDR hdr{}; int row=-1; bool load=true, artist=false; unsigned size=0; std::shared_ptr<cover_pixels> pixels; };
@@ -73,6 +79,7 @@ struct viewport_group {
     std::wstring l1,r1,l2,r2,l3,r3; // l3/r3: the third line of a three-row header.
     bool third_line=true; // A three-row header shows three lines, or centers two.
     std::array<uint32_t,6> fields{};
+    std::array<bool,6> searchable{};
     bool collapsed=false, cover=false, artist_art=false;
     bool artwork_in_header=true;
     int cover_column=-1, artist_column=-1;
@@ -80,6 +87,9 @@ struct viewport_group {
 inline constexpr UINT viewport_group_select=0x8000100a, viewport_show_playing=0x8000100b;
 // A drag that started on a group header: the panel drags the group's tracks.
 inline constexpr UINT viewport_group_drag=0x8000100c;
+// A click on a searchable text span while Search Mode is enabled.
+inline constexpr UINT viewport_quick_search=0x8000100d;
+struct viewport_quick_search_request { NMHDR hdr{}; int row=-1, column=-1; bool secondary=false; int group=-1, group_slot=-1; };
 inline constexpr UINT viewport_group_toggle=0x80001004, viewport_group_cover=0x80001005;
 // viewport_group_toggle sets the group to collapse: the opposite of its state
 // when the double-click began.
