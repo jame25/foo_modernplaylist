@@ -59,6 +59,8 @@
     <ClInclude Include="src\manager_win.h" />
     <ClInclude Include="src\tab_text_win.h" />
     <ClInclude Include="src\artwork_win.h" />
+    <ClInclude Include="src\shared_catalog.h" />
+    <ClInclude Include="src\chinese_convert.h" />
   </ItemGroup>
   <ItemDefinitionGroup>
     <ClCompile>

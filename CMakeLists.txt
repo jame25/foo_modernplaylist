@@ -54,6 +54,8 @@ if(BUILD_TESTING)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/manager_status_test.py" "${CMAKE_CXX_COMPILER}")
       add_test(NAME subclass_dispatch_shutdown
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/subclass_dispatch_test.py" "${CMAKE_CXX_COMPILER}")
+      add_test(NAME v105_features
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/v105_features_test.py" "${CMAKE_CXX_COMPILER}")
     endif()
   endif()
 endif()
