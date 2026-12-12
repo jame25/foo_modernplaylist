@@ -113,42 +113,28 @@ BEGIN
 
 END
 
-IDD_PANEL_COLUMNS DIALOGEX 0, 0, 330, 440
-STYLE DS_SETFONT | DS_CONTROL | WS_CHILD | WS_VSCROLL
+IDD_PANEL_COLUMNS DIALOGEX 0, 0, 330, 278
+STYLE DS_SETFONT | DS_CONTROL | WS_CHILD
 EXSTYLE WS_EX_CONTROLPARENT
 FONT 9, "Segoe UI"
 BEGIN
- LTEXT "Columns shared by every playlist in this panel (click checkboxes to toggle)", -1, 10, 8, 298, 12
- CONTROL "", IDC_SETTINGS_LIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 10, 22, 298, 100
- PUSHBUTTON "New column", IDC_SETTINGS_ADD, 10, 126, 71, 16
- PUSHBUTTON "Copy column", IDC_SETTINGS_COPY, 85, 126, 71, 16
- PUSHBUTTON "Delete column", IDC_SETTINGS_DELETE, 160, 126, 72, 16
- PUSHBUTTON "Reset columns", IDC_SETTINGS_RESET, 236, 126, 72, 16
- GROUPBOX "Selected column", -1, 10, 148, 298, 284
- AUTOCHECKBOX "Show in ungrouped", IDC_COLUMN_VISIBLE, 18, 162, 92, 12
- AUTOCHECKBOX "Show in grouped", IDC_COLUMN_VISIBLE_GROUPED, 114, 162, 86, 12
- AUTOCHECKBOX "Show in sort menu", IDC_COLUMN_SHOW_IN_SORT, 204, 162, 96, 12
- LTEXT "Title", -1, 18, 182, 72, 12
- EDITTEXT IDC_TITLE, 94, 180, 206, 14, ES_AUTOHSCROLL
- LTEXT "Title format", -1, 18, 202, 72, 12
- EDITTEXT IDC_PATTERN, 94, 200, 206, 14, ES_AUTOHSCROLL
- LTEXT "Extra-line TF", -1, 18, 222, 72, 12
- EDITTEXT IDC_SECONDARY, 94, 220, 206, 14, ES_AUTOHSCROLL
- LTEXT "Sort format", -1, 18, 242, 72, 12
- EDITTEXT IDC_SORT_PATTERN, 94, 240, 206, 14, ES_AUTOHSCROLL
- LTEXT "Semantic ref", -1, 18, 262, 72, 12
- EDITTEXT IDC_REF, 94, 260, 206, 14, ES_AUTOHSCROLL
- LTEXT "Alignment", -1, 18, 282, 72, 12
- COMBOBOX IDC_ALIGN, 94, 280, 100, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
- LTEXT "Width weight (%)", -1, 18, 302, 74, 12
- EDITTEXT IDC_PERCENT, 94, 300, 50, 14, ES_NUMBER | ES_AUTOHSCROLL
- AUTOCHECKBOX "Lock column width", IDC_COLUMN_LOCK_WIDTH, 18, 322, 114, 12
- LTEXT "Column width (px)", IDC_COLUMN_WIDTH_LABEL, 138, 323, 82, 12
- EDITTEXT IDC_COLUMN_FIXED_WIDTH, 224, 320, 50, 14, ES_NUMBER | ES_AUTOHSCROLL
- LTEXT "Preview (focused track)", -1, 18, 342, 150, 12
- EDITTEXT IDC_TF_PREVIEW, 18, 356, 282, 44, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
- PUSHBUTTON "Title formatting help", IDC_TF_HELP, 18, 408, 112, 16
- LTEXT "Drag column headers to reorder them.", -1, 138, 412, 162, 12
+ LTEXT "Columns shared by every playlist in this panel (click cells to edit)", -1, 8, 5, 314, 10
+ CONTROL "", IDC_SETTINGS_LIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 8, 17, 314, 110
+ PUSHBUTTON "New column", IDC_SETTINGS_ADD, 8, 131, 76, 15
+ PUSHBUTTON "Copy column", IDC_SETTINGS_COPY, 88, 131, 75, 15
+ PUSHBUTTON "Delete column", IDC_SETTINGS_DELETE, 167, 131, 75, 15
+ PUSHBUTTON "Reset columns", IDC_SETTINGS_RESET, 246, 131, 76, 15
+ GROUPBOX "Selected column", -1, 8, 150, 314, 125
+ LTEXT "Title format", -1, 15, 163, 56, 11
+ EDITTEXT IDC_PATTERN, 74, 161, 241, 13, ES_AUTOHSCROLL
+ LTEXT "Extra-line TF", -1, 15, 180, 56, 11
+ EDITTEXT IDC_SECONDARY, 74, 178, 241, 13, ES_AUTOHSCROLL
+ LTEXT "Sort format", -1, 15, 197, 56, 11
+ EDITTEXT IDC_SORT_PATTERN, 74, 195, 241, 13, ES_AUTOHSCROLL
+ LTEXT "Preview (focused track)", -1, 15, 212, 160, 10
+ EDITTEXT IDC_TF_PREVIEW, 15, 223, 300, 29, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
+ PUSHBUTTON "Title formatting help", IDC_TF_HELP, 15, 256, 104, 15
+ LTEXT "Drag column headers to reorder them.", -1, 126, 259, 189, 11
 END
 
 IDD_PANEL_GROUPS DIALOGEX 0, 0, 330, 566
@@ -227,7 +213,7 @@ BEGIN
  LTEXT "The highlight color applies to active text and underlines. Uncheck custom color to follow the host highlight color. Drop targets always show an underline.", -1, 10, 220, 308, 36
 END
 
-IDD_PANEL_ADVANCED DIALOGEX 0, 0, 330, 356
+IDD_PANEL_ADVANCED DIALOGEX 0, 0, 330, 376
 STYLE DS_SETFONT | DS_CONTROL | WS_CHILD | WS_VSCROLL
 EXSTYLE WS_EX_CONTROLPARENT
 FONT 9, "Segoe UI"
@@ -237,21 +223,23 @@ BEGIN
  LTEXT "Changes the panel's zoom from 50% to 250% while it has focus. Windows sends a touchpad pinch as Ctrl+mouse wheel, so this setting covers both; it is off by default so that a pinch does not resize the panel by accident. The current zoom is kept either way.", -1, 28, 33, 270, 44
  LTEXT "Panel zoom: 100%", IDC_ZOOM_LEVEL, 28, 85, 164, 12
  PUSHBUTTON "Reset zoom to 100%", IDC_ZOOM_RESET, 198, 82, 100, 16
- GROUPBOX "Appearance", -1, 6, 114, 302, 32
+ GROUPBOX "Appearance", -1, 6, 114, 302, 52
  AUTOCHECKBOX "Always show vertical column header separators", IDC_ALWAYS_HEADER_DIVIDERS, 16, 127, 282, 12
- GROUPBOX "Chinese tag conversion", -1, 6, 152, 302, 74
- AUTOCHECKBOX "Show Tags T->S / S->T in Selection menu", IDC_CHINESE_TAG_MENU, 16, 165, 282, 12
- LTEXT "Fields to convert (comma-separated):", -1, 16, 183, 282, 12
- EDITTEXT IDC_CHINESE_TAG_FIELDS, 16, 197, 282, 14, ES_AUTOHSCROLL | WS_TABSTOP
- LTEXT "Automatically skips non-Chinese, Japanese Kana, and Korean Hangul text.", -1, 16, 213, 282, 10
- GROUPBOX "Group header fields", -1, 6, 232, 302, 118
- LTEXT "Group header formats on the Groups page can use these fields in any line. Select a field in its box to copy it.", -1, 16, 245, 282, 20
- EDITTEXT IDC_GROUP_COUNT_FIELD, 16, 268, 110, 14, ES_READONLY | ES_AUTOHSCROLL
- LTEXT "The number of tracks in the group; with a search, only those it shows", -1, 132, 270, 166, 20
- EDITTEXT IDC_GROUP_LENGTH_FIELD, 16, 292, 110, 14, ES_READONLY | ES_AUTOHSCROLL
- LTEXT "Their total length, such as 45:07", -1, 132, 294, 166, 20
- LTEXT "The built-in Bottom right format, shown as FLAC | 12 tracks | 45:07", -1, 16, 316, 282, 12
- EDITTEXT IDC_GROUP_SUMMARY_FIELD, 16, 330, 282, 14, ES_READONLY | ES_AUTOHSCROLL
+ LTEXT "Scrollbar style", -1, 16, 145, 110, 12
+ COMBOBOX IDC_SCROLLBAR_STYLE, 130, 142, 168, 50, CBS_DROPDOWNLIST | WS_TABSTOP
+ GROUPBOX "Chinese tag conversion", -1, 6, 172, 302, 74
+ AUTOCHECKBOX "Show Tags T->S / S->T in Selection menu", IDC_CHINESE_TAG_MENU, 16, 185, 282, 12
+ LTEXT "Fields to convert (comma-separated):", -1, 16, 203, 282, 12
+ EDITTEXT IDC_CHINESE_TAG_FIELDS, 16, 217, 282, 14, ES_AUTOHSCROLL | WS_TABSTOP
+ LTEXT "Automatically skips non-Chinese, Japanese Kana, and Korean Hangul text.", -1, 16, 233, 282, 10
+ GROUPBOX "Group header fields", -1, 6, 252, 302, 118
+ LTEXT "Group header formats on the Groups page can use these fields in any line. Select a field in its box to copy it.", -1, 16, 265, 282, 20
+ EDITTEXT IDC_GROUP_COUNT_FIELD, 16, 288, 110, 14, ES_READONLY | ES_AUTOHSCROLL
+ LTEXT "The number of tracks in the group; with a search, only those it shows", -1, 132, 290, 166, 20
+ EDITTEXT IDC_GROUP_LENGTH_FIELD, 16, 312, 110, 14, ES_READONLY | ES_AUTOHSCROLL
+ LTEXT "Their total length, such as 45:07", -1, 132, 314, 166, 20
+ LTEXT "The built-in Bottom right format, shown as FLAC | 12 tracks | 45:07", -1, 16, 336, 282, 12
+ EDITTEXT IDC_GROUP_SUMMARY_FIELD, 16, 350, 282, 14, ES_READONLY | ES_AUTOHSCROLL
 END
 
 IDD_PANEL_SEARCH DIALOGEX 0, 0, 330, 278

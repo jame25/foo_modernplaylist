@@ -75,6 +75,7 @@ struct core_settings {
     bool center_single_line_extra = false; // Center single-line cells when Extra-line TF evaluates empty.
     bool extra_line_full_font = false; // Keep extra-line text at 100% of main font size instead of 90%.
     bool always_show_header_dividers = false; // Keep vertical column header separators visible even when not hovered.
+    bool thin_scrollbar = false; // false: Default docked scrollbar; true: Thin auto-expanding overlay scrollbar.
     bool search_mode = false; // Clicking searchable track fields executes a quick search.
     bool chinese_tag_convert_menu = false; // Show Tags T->S / S->T inside Selection... submenu (off by default).
     std::string chinese_tag_convert_fields = "title,artist,album,album artist,genre,copyright";
@@ -136,5 +137,36 @@ inline int find_resize_partner(const std::vector<bool>& locked_in_display_order,
         if (!locked_in_display_order[k]) return static_cast<int>(k);
     }
     return -1;
+}
+// Full-header + content column width allocation for Panel Settings -> Columns table:
+// 0: Title, 1: Ungrouped, 2: Grouped, 3: Sort, 4: Semantic ref,
+// 5: Alignment, 6: Width weight (%), 7: Lock column width, 8: Column width (px).
+inline constexpr int columns_table_count = 9;
+inline std::array<int, columns_table_count> compute_columns_table_widths(
+    int available_width,
+    const std::array<int, columns_table_count>& content_widths,
+    const std::array<int, columns_table_count>& header_widths) {
+    static constexpr std::array<int, columns_table_count> floors{48, 24, 24, 24, 40, 44, 32, 24, 36};
+    std::array<int, columns_table_count> w{};
+    int total = 0;
+    for (int i = 0; i < columns_table_count; ++i) {
+        w[size_t(i)] = std::max({floors[size_t(i)], content_widths[size_t(i)], header_widths[size_t(i)]});
+        total += w[size_t(i)];
+    }
+    if (available_width > total) {
+        w[0] += available_width - total;
+    }
+    return w;
+}
+// Cycles through direct-text-editable cells on a Columns table row:
+// 0 (Title), 4 (Semantic ref), 6 (Width weight %, unlocked) or 8 (Column width px, locked).
+inline int next_columns_table_text_subitem(int current_sub, bool locked, bool backward) {
+    const std::array<int, 3> order{0, 4, locked ? 8 : 6};
+    int pos = -1;
+    for (int i = 0; i < 3; ++i) {
+        if (order[size_t(i)] == current_sub) { pos = i; break; }
+    }
+    if (pos < 0) return backward ? order[2] : order[0];
+    return order[size_t((pos + (backward ? 2 : 1)) % 3)];
 }
 }

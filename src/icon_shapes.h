@@ -194,6 +194,21 @@ inline std::shared_ptr<cover_pixels> chevron_icon(int radius,double thickness,bo
     return pixels;
 }
 
+// 4x4-antialiased filled isosceles triangle pointing up (!down) or down (down),
+// used for centered hover-scroll arrows in the playlist overflow panel.
+inline std::shared_ptr<cover_pixels> triangle_arrow_icon(int half_width,int height,bool down,uint32_t color) {
+    half_width=std::clamp(half_width,1,64);
+    height=std::clamp(height,1,64);
+    const unsigned width=unsigned(2*half_width+2);
+    const unsigned height_px=unsigned(height+2);
+    const double cx=width/2.0;
+    return sampled_icon(width,height_px,color,[&](double x,double y) {
+        const double py=down?(height_px-y):y;
+        if(py<1.0 || py>1.0+height) return false;
+        return std::abs(x-cx)*height<=half_width*(py-1.0);
+    });
+}
+
 // Filled speaker and circular sound waves, sampled into premultiplied alpha.
 // The same coverage renderer used by the manager arrows avoids jagged GDI edges.
 inline std::shared_ptr<cover_pixels> speaker_icon(unsigned size,uint32_t color) {

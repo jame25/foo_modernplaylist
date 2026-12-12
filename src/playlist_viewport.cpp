@@ -25,6 +25,7 @@ using Microsoft::WRL::ComPtr;
 constexpr UINT_PTR drag_timer = 44;
 constexpr UINT_PTR frame_timer = 41;
 constexpr UINT_PTR dirty_timer = 42, playback_timer = 43;
+constexpr UINT_PTR overlay_sb_anim_timer = 45, overlay_sb_collapse_timer = 46, overlay_sb_repeat_timer = 47;
 constexpr UINT playback_interval_ms = 1000;
 constexpr UINT search_message = WM_APP + 210;
 constexpr UINT groups_message = WM_APP + 209;
@@ -49,7 +50,7 @@ class viewport {
     ULONGLONG play_started_ = 0;
     std::wstring tooltip_text_;
     bool tooltip_visible_=false, tooltip_compact_=false, tooltip_ulw_=false;
-    RECT tooltip_bounds_{}, tooltip_anchor_{};
+    RECT tooltip_bounds_{}, tooltip_anchor_{}, tooltip_hit_rect_{};
     HFONT tooltip_font_=nullptr;
     int tooltip_title_height_=0, tooltip_align_=HDF_LEFT;
     static constexpr UINT tooltip_text_flags=DT_WORDBREAK|DT_NOPREFIX|DT_EXPANDTABS;
@@ -189,20 +190,21 @@ class viewport {
         }
         draw_image(default_cover_pixels_,dx,dy,float(size),float(size),dc);
     }
-    void draw_image(const std::shared_ptr<cover_pixels>& pixels,float x,float y,float w,float h,HDC dc) {
+    void draw_image(const std::shared_ptr<cover_pixels>& pixels,float x,float y,float w,float h,HDC dc,float opacity=1.0f) {
         if(!pixels || w<=0 || h<=0) return;
-        if(dc) { draw_artwork_gdi(dc,*pixels,int(x),int(y),int(w),int(h)); return; }
+        const float clamped=std::clamp(opacity,0.0f,1.0f);
+        if(dc) { draw_artwork_gdi(dc,*pixels,int(x),int(y),int(w),int(h),unsigned(std::lround(clamped*255.0f))); return; }
         if(pixels==wallpaper_.pixels) {
             if(background_bitmap_.pixels!=pixels || !background_bitmap_.bitmap) {
                 background_bitmap_={}; background_bitmap_.pixels=pixels;
                 target_->CreateBitmap(D2D1::SizeU(pixels->width,pixels->height),pixels->bgra.data(),pixels->width*4,
                     D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED)),background_bitmap_.bitmap.GetAddressOf());
             }
-            if(background_bitmap_.bitmap) target_->DrawBitmap(background_bitmap_.bitmap.Get(),D2D1::RectF(x,y,x+w,y+h));
+            if(background_bitmap_.bitmap) target_->DrawBitmap(background_bitmap_.bitmap.Get(),D2D1::RectF(x,y,x+w,y+h),clamped);
             return;
         }
         auto* entry=ensure_cached_bitmap(pixels);
-        if(entry && entry->bitmap) target_->DrawBitmap(entry->bitmap.Get(),D2D1::RectF(x,y,x+w,y+h));
+        if(entry && entry->bitmap) target_->DrawBitmap(entry->bitmap.Get(),D2D1::RectF(x,y,x+w,y+h),clamped);
     }
     void draw_cover(std::shared_ptr<cover_pixels> pixels,bool artist,float x,float y,int width,int height,HDC dc) {
         const auto square=image_placement(1,1,width,height,2);
@@ -250,11 +252,30 @@ class viewport {
         if(dc) tint_artwork_gdi(dc,r,c,alpha);
         else { auto value=color(c); value.a=alpha/255.f; brush_->SetColor(value); target_->FillRectangle(D2D1::RectF(float(r.left),float(r.top),float(r.right),float(r.bottom)),brush_.Get()); }
     }
+    void fill_rounded(HDC dc,RECT r,float radius,COLORREF c,unsigned alpha) {
+        if(r.right<=r.left || r.bottom<=r.top || !alpha) return;
+        if(dc) { fill_rounded_rect_gdi(dc,r,double(radius),c,alpha); return; }
+        auto value=color(c); value.a=alpha/255.f; brush_->SetColor(value);
+        target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        target_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(float(r.left),float(r.top),float(r.right),float(r.bottom)),radius,radius),brush_.Get());
+        target_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+    }
 
     viewport_search search_;
     scroll_model scroll_;
     scrollbar_control scrollbar_;
-    int scrollbar_width_=0;
+    int scrollbar_width_=0, scrollbar_reserve_=0;
+    bool overlay_sb_active_=false, overlay_sb_hovered_=false, overlay_sb_repeat_=false, overlay_sb_anim_running_=false;
+    overlay_scrollbar_metrics overlay_sb_metrics_;
+    scrollbar_model overlay_sb_model_;
+    scrollbar_part overlay_sb_hover_=scrollbar_part::none;
+    int overlay_sb_pointer_=-1;
+    double overlay_sb_expand_=0.0, overlay_sb_target_=0.0;
+    ULONGLONG overlay_sb_anim_tick_=0;
+    std::array<std::shared_ptr<cover_pixels>,4> overlay_sb_arrows_;
+    int overlay_sb_arrow_radius_=0;
+    double overlay_sb_arrow_stroke_=0.0;
+    COLORREF overlay_sb_arrow_ink_=0, overlay_sb_arrow_hot_=0;
     std::vector<unsigned char> selected_;
     std::vector<viewport_group> groups_;
     group_geometry group_layout_;
@@ -356,7 +377,7 @@ class viewport {
     void hide_tooltip() {
         hover_row_=-1; tooltip_visible_=false; tooltip_compact_=false;
         if(tooltip_) ShowWindow(tooltip_,SW_HIDE);
-        tooltip_bounds_={}; tooltip_anchor_={}; tooltip_font_=nullptr;
+        tooltip_bounds_={}; tooltip_anchor_={}; tooltip_hit_rect_={}; tooltip_font_=nullptr;
     }
     void clear_special_hover() {
         if(hover_special_col_<0 && hover_special_value_==0) return;
@@ -413,14 +434,13 @@ class viewport {
         const int group=group_header_hit(pt);
         if(group<0 || size_t(group)>=groups_.size()) return false;
         const auto& g=groups_[size_t(group)];
-        const auto bounds=body();
         const int h=line_height(), p=style_.padding, height=h*int(style_.group_header_rows);
         const double scroll_y=std::floor(scroll_.displayed+.5);
         const float y=std::floor(float(style_.header_height+group_layout_.top(group_layout_.group_slots[size_t(group)])-scroll_y)+.5f);
         const int text_lines=style_.group_header_rows>=3 && g.third_line?3:2;
         const float text_y=y+(height-text_lines*h)/2;
         const int artwork_width=g.artwork_in_header?height*(int(g.cover)+int(g.artist_art)):0;
-        const int left=artwork_width+p, right=bounds.right-p;
+        const int left=artwork_width+p, right=text_area_right()-p;
         const int available=std::max(0,right-left), left_width=available*2/3, right_width=available-left_width;
         const int line_idx=int(std::floor((float(pt.y)-text_y)/float(std::max(1,h))));
         if(line_idx<0 || line_idx>=text_lines || pt.x<left || pt.x>=right) return false;
@@ -621,7 +641,8 @@ class viewport {
         }
         return DefWindowProcW(wnd,msg,wp,lp);
     }
-    bool hit_truncated_text(POINT pt,std::wstring& out_text,RECT& out_anchor,HFONT& out_font,int& out_align) {
+    bool hit_truncated_text(POINT pt,std::wstring& out_text,RECT& out_anchor,RECT& out_hit,HFONT& out_font,int& out_align) {
+        out_hit={};
         const auto bounds=body();
         if(!PtInRect(&bounds,pt)) return false;
         ensure_text_formats();
@@ -652,8 +673,15 @@ class viewport {
                     (groups_[group_index].artist_art && groups_[group_index].artist_column==int(col)))) break;
                 const int avail=g.rect.right-g.rect.left-2*style_.padding;
                 if(avail<=0) break;
-                const bool use_secondary=style_.extra_line && !cell.secondary.empty() &&
-                    float(pt.y-rect.top)>=lines.top2;
+                const bool has_secondary=style_.extra_line && !cell.secondary.empty();
+                const LONG split_y=rect.top+LONG(std::floor(lines.top2));
+                const bool use_secondary=has_secondary && pt.y>=split_y;
+                const RECT hit_rect=has_secondary
+                    ? (use_secondary
+                        ? RECT{g.rect.left,std::max(rect.top,split_y),g.rect.right,rect.bottom}
+                        : RECT{g.rect.left,rect.top,g.rect.right,std::clamp(split_y,rect.top+1,rect.bottom)})
+                    : RECT{g.rect.left,rect.top,g.rect.right,rect.bottom};
+                if(!PtInRect(&hit_rect,pt)) break;
                 const auto stripped=parse_colors(use_secondary?cell.secondary:cell.text).text;
                 if(stripped.empty()) break;
                 HFONT f=use_secondary && extra_font_?extra_font_:font_;
@@ -661,9 +689,10 @@ class viewport {
                 if(measure(fmt,f,stripped)>avail) {
                     out_text=stripped; out_font=f; out_align=g.align;
                     const auto pbox=primary_line_box(lines,cell);
-                    const LONG top=use_secondary?rect.top+LONG(std::floor(lines.top2)):rect.top+LONG(std::floor(pbox.first));
+                    const LONG top=use_secondary?split_y:rect.top+LONG(std::floor(pbox.first));
                     const LONG bottom=use_secondary?top+LONG(std::lround(lines.height2)):top+LONG(std::lround(pbox.second));
                     out_anchor={g.rect.left+style_.padding,top,g.rect.right-style_.padding,bottom};
+                    out_hit=hit_rect;
                     if(dc) ReleaseDC(window_,dc);
                     return true;
                 }
@@ -676,26 +705,31 @@ class viewport {
         if(group>=0 && size_t(group)<groups_.size()) {
             const auto& g=groups_[group];
             const int h=line_height(), p=style_.padding, height=h*int(style_.group_header_rows);
-            const float y=std::floor(float(style_.header_height+group_layout_.top(group_layout_.group_slots[size_t(group)])-scroll_.displayed)+.5f);
+            const double scroll_y=std::floor(scroll_.displayed+.5);
+            const float y=std::floor(float(style_.header_height+group_layout_.top(group_layout_.group_slots[size_t(group)])-scroll_y)+.5f);
             const int text_lines=style_.group_header_rows>=3 && g.third_line?3:2;
             const float text_y=y+(height-text_lines*h)/2;
             const int artwork_width=g.artwork_in_header?height*(int(g.cover)+int(g.artist_art)):0;
-            const int left=artwork_width+p, right=bounds.right-p;
+            const int left=artwork_width+p, right=text_area_right()-p;
             const int available=std::max(0,right-left), left_width=available*2/3, right_width=available-left_width;
             const int line_idx=int(std::floor((float(pt.y)-text_y)/float(std::max(1,h))));
             if(line_idx>=0 && line_idx<text_lines && pt.x>=left && pt.x<right) {
                 const bool is_right=pt.x>=left+left_width;
-                const int field=line_idx*2+(is_right?1:0);
-                const std::wstring fields[]={g.l1,g.r1,g.l2,g.r2,g.l3,g.r3};
-                const auto stripped=parse_colors(fields[field]).text;
-                const int field_avail=std::max(0,is_right?right_width:left_width-p);
-                HFONT f=group_fonts_[field]?group_fonts_[field]:font_;
-                IDWriteTextFormat* fmt=group_text_formats_[field]?group_text_formats_[field].Get():text_format_.Get();
-                if(!stripped.empty() && field_avail>0 && measure(fmt,f,stripped)>field_avail) {
-                    out_text=stripped; out_font=f; out_align=is_right?HDF_RIGHT:HDF_LEFT;
-                    out_anchor={is_right?left+left_width:left,LONG(text_y+line_idx*h),is_right?right:left+left_width-p,LONG(text_y+(line_idx+1)*h)};
-                    if(dc) ReleaseDC(window_,dc);
-                    return true;
+                const RECT hit_rect{is_right?left+left_width:left,LONG(std::floor(text_y+line_idx*h)),
+                    is_right?right:left+left_width-p,LONG(std::floor(text_y+(line_idx+1)*h))};
+                if(PtInRect(&hit_rect,pt)) {
+                    const int field=line_idx*2+(is_right?1:0);
+                    const std::wstring fields[]={g.l1,g.r1,g.l2,g.r2,g.l3,g.r3};
+                    const auto stripped=parse_colors(fields[field]).text;
+                    const int field_avail=std::max(0,is_right?right_width:left_width-p);
+                    HFONT f=group_fonts_[field]?group_fonts_[field]:font_;
+                    IDWriteTextFormat* fmt=group_text_formats_[field]?group_text_formats_[field].Get():text_format_.Get();
+                    if(!stripped.empty() && field_avail>0 && measure(fmt,f,stripped)>field_avail) {
+                        out_text=stripped; out_font=f; out_align=is_right?HDF_RIGHT:HDF_LEFT;
+                        out_anchor=hit_rect; out_hit=hit_rect;
+                        if(dc) ReleaseDC(window_,dc);
+                        return true;
+                    }
                 }
             }
         }
@@ -790,30 +824,32 @@ class viewport {
         }
     }
     void track_hover(POINT pt) {
+        const bool same_pt=(pt.x==hover_pt_.x && pt.y==hover_pt_.y);
         hover_pt_=pt;
         const int prev_row=hover_row_;
         const int row=hit(pt);
         if(style_.truncated_tooltips) {
-            if(tooltip_visible_ && !PtInRect(&tooltip_anchor_,pt)) hide_tooltip();
+            if(tooltip_visible_ && !same_pt && !PtInRect(&tooltip_hit_rect_,pt)) hide_tooltip();
             hover_row_=row;
         } else {
             if(row!=hover_row_) { hide_tooltip(); hover_row_=row; }
         }
         update_special_hover(pt,prev_row,row);
         update_search_link_hover(pt);
+        if(tooltip_visible_ && same_pt) return;
         TRACKMOUSEEVENT track{sizeof(track),tooltip_visible_?TME_LEAVE:TME_HOVER|TME_LEAVE,window_,style_.tooltip_delay}; TrackMouseEvent(&track);
     }
     void show_tooltip() {
         if(tooltip_visible_ || !search_.overlay.empty() || (!style_.tooltips && !style_.truncated_tooltips) || suspended_ || mouse_down_ || touching_ || scroll_.moving() || !IsWindowVisible(window_)) return;
         if(style_.truncated_tooltips) {
-            std::wstring text; RECT anchor{}; HFONT f=font_; int align=HDF_LEFT;
-            if(!hit_truncated_text(hover_pt_,text,anchor,f,align)) return;
-            tooltip_compact_=true; tooltip_text_=std::move(text); tooltip_anchor_=anchor; tooltip_font_=font_; tooltip_align_=HDF_LEFT;
+            std::wstring text; RECT anchor{}, hit_rect{}; HFONT f=font_; int align=HDF_LEFT;
+            if(!hit_truncated_text(hover_pt_,text,anchor,hit_rect,f,align)) return;
+            tooltip_compact_=true; tooltip_text_=std::move(text); tooltip_anchor_=anchor; tooltip_hit_rect_=hit_rect; tooltip_font_=font_; tooltip_align_=HDF_LEFT;
         } else {
             if(hover_row_<0 || hover_row_>=count()) return;
             viewport_tooltip_request request; request.row=hover_row_; notify(&request.hdr,viewport_tooltip_info);
             if(request.text.empty()) return;
-            tooltip_compact_=false; tooltip_text_=std::move(request.text); tooltip_font_=font_; tooltip_anchor_={}; tooltip_align_=HDF_LEFT;
+            tooltip_compact_=false; tooltip_text_=std::move(request.text); tooltip_font_=font_; tooltip_anchor_={}; tooltip_hit_rect_={}; tooltip_align_=HDF_LEFT;
         }
         if(!tooltip_) {
             // Own layout and painting: native tracking controls can reopen or
@@ -821,7 +857,7 @@ class viewport {
             WNDCLASSW wc{}; wc.hInstance=GetModuleHandleW(nullptr); wc.lpfnWndProc=tooltip_proc;
             wc.lpszClassName=L"foo_modernplaylist.tooltip"; wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
             RegisterClassW(&wc);
-            tooltip_=CreateWindowExW(WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,wc.lpszClassName,tooltip_title(),
+            tooltip_=CreateWindowExW(WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TRANSPARENT,wc.lpszClassName,tooltip_title(),
                 WS_POPUP,0,0,0,0,window_,nullptr,wc.hInstance,this);
             if(!tooltip_) return;
         }
@@ -870,6 +906,161 @@ class viewport {
     }
     RECT client() const { RECT r{}; GetClientRect(window_, &r); return r; }
     RECT body() const { auto r = client(); r.right=std::max(0L,r.right-scrollbar_width_); r.top = std::min(r.bottom, LONG(style_.header_height)); return r; }
+    int text_area_right() const { return std::max(0L, client().right - scrollbar_reserve_); }
+    RECT overlay_sb_rect() const {
+        const auto r=body();
+        return {std::max(r.left,LONG(r.right-scrollbar_reserve_)),r.top,r.right,r.bottom};
+    }
+    bool in_overlay_scrollbar(POINT pt) const {
+        if(!overlay_sb_active_ || suspended_) return false;
+        const RECT r=overlay_sb_rect();
+        return pt.x>=r.left && pt.x<r.right && pt.y>=r.top && pt.y<r.bottom;
+    }
+    void invalidate_overlay_scrollbar() {
+        if(!redraw_ || !overlay_sb_active_) return;
+        const RECT r=overlay_sb_rect();
+        if(r.right>r.left && r.bottom>r.top) InvalidateRect(window_,&r,FALSE);
+    }
+    void set_overlay_sb_target(double target) {
+        overlay_sb_target_=std::clamp(target,0.0,1.0);
+        if(std::abs(overlay_sb_expand_-overlay_sb_target_)<0.001) {
+            overlay_sb_expand_=overlay_sb_target_;
+            if(overlay_sb_anim_running_) { KillTimer(window_,overlay_sb_anim_timer); overlay_sb_anim_running_=false; }
+            invalidate_overlay_scrollbar();
+            return;
+        }
+        if(!overlay_sb_anim_running_) {
+            overlay_sb_anim_tick_=GetTickCount64();
+            overlay_sb_anim_running_=SetTimer(window_,overlay_sb_anim_timer,16,nullptr)!=0;
+            if(!overlay_sb_anim_running_) { overlay_sb_expand_=overlay_sb_target_; invalidate_overlay_scrollbar(); }
+        }
+    }
+    void tick_overlay_sb_anim() {
+        if(!overlay_sb_active_) {
+            KillTimer(window_,overlay_sb_anim_timer); overlay_sb_anim_running_=false;
+            overlay_sb_expand_=overlay_sb_target_=0.0; return;
+        }
+        const auto now=GetTickCount64();
+        const double dt=std::clamp(double(now-overlay_sb_anim_tick_),1.0,64.0);
+        overlay_sb_anim_tick_=now;
+        const double duration=overlay_sb_target_>overlay_sb_expand_?120.0:160.0;
+        const double step=dt/duration;
+        if(overlay_sb_target_>overlay_sb_expand_) overlay_sb_expand_=std::min(overlay_sb_target_,overlay_sb_expand_+step);
+        else overlay_sb_expand_=std::max(overlay_sb_target_,overlay_sb_expand_-step);
+        if(std::abs(overlay_sb_expand_-overlay_sb_target_)<0.001) {
+            overlay_sb_expand_=overlay_sb_target_;
+            KillTimer(window_,overlay_sb_anim_timer);
+            overlay_sb_anim_running_=false;
+        }
+        invalidate_overlay_scrollbar();
+    }
+    void cancel_overlay_scrollbar(bool release_capture=true) {
+        const bool was_pressed=overlay_sb_model_.pressed!=scrollbar_part::none;
+        overlay_sb_model_.cancel(); overlay_sb_repeat_=false;
+        if(window_) KillTimer(window_,overlay_sb_repeat_timer);
+        if(release_capture && was_pressed && window_ && GetCapture()==window_) ReleaseCapture();
+        if(was_pressed && overlay_sb_active_ && !overlay_sb_hovered_ && overlay_sb_target_>0.0)
+            SetTimer(window_,overlay_sb_collapse_timer,300,nullptr);
+        if(was_pressed) invalidate_overlay_scrollbar();
+    }
+    void overlay_sb_scroll_to(double target) {
+        if(suspended_) return;
+        cancel_edit(); hide_tooltip(); scroll_.cancel_inertia(); scroll_.to(target); animate();
+    }
+    void update_overlay_sb_hover(POINT pt) {
+        if(!overlay_sb_active_) return;
+        const RECT r=overlay_sb_rect();
+        const bool inside=!suspended_ && pt.x>=r.left && pt.x<r.right && pt.y>=r.top && pt.y<r.bottom;
+        const int local_y=inside?int(pt.y-r.top):-1;
+        overlay_sb_pointer_=local_y;
+        const auto next_part=inside?overlay_sb_model_.hit(local_y):scrollbar_part::none;
+        if(inside) {
+            KillTimer(window_,overlay_sb_collapse_timer);
+            overlay_sb_hovered_=true;
+            set_overlay_sb_target(1.0);
+            clear_special_hover(); clear_search_link_hover(); hide_tooltip();
+        } else if(overlay_sb_hovered_) {
+            overlay_sb_hovered_=false;
+            if(overlay_sb_model_.pressed==scrollbar_part::none) SetTimer(window_,overlay_sb_collapse_timer,300,nullptr);
+        }
+        if(next_part!=overlay_sb_hover_) {
+            overlay_sb_hover_=next_part;
+            invalidate_overlay_scrollbar();
+        }
+    }
+    void ensure_overlay_sb_arrows(int radius,double stroke,COLORREF ink,COLORREF hot) {
+        if(overlay_sb_arrows_[0] && overlay_sb_arrow_radius_==radius &&
+           std::abs(overlay_sb_arrow_stroke_-stroke)<0.01 &&
+           overlay_sb_arrow_ink_==ink && overlay_sb_arrow_hot_==hot) return;
+        for(auto& old:overlay_sb_arrows_) {
+            if(old) {
+                auto it=bitmaps_.find(old.get());
+                if(it!=bitmaps_.end()) { bitmap_bytes_-=it->second.pixels->bgra.size(); bitmaps_.erase(it); }
+            }
+        }
+        overlay_sb_arrow_radius_=radius;
+        overlay_sb_arrow_stroke_=stroke;
+        overlay_sb_arrow_ink_=ink;
+        overlay_sb_arrow_hot_=hot;
+        overlay_sb_arrows_[0]=chevron_icon(radius,stroke,false,ink);
+        overlay_sb_arrows_[1]=chevron_icon(radius,stroke,true,ink);
+        overlay_sb_arrows_[2]=chevron_icon(radius,stroke,false,hot);
+        overlay_sb_arrows_[3]=chevron_icon(radius,stroke,true,hot);
+    }
+    void draw_overlay_scrollbar(HDC dc) {
+        if(!overlay_sb_active_) return;
+        const RECT r=overlay_sb_rect();
+        if(r.right<=r.left || r.bottom<=r.top) return;
+        const double t=std::clamp(overlay_sb_expand_,0.0,1.0);
+        const double ease=t*t*(3.0-2.0*t);
+        const float track_w=float(r.right-r.left), track_h=float(r.bottom-r.top);
+        const float track_r=std::min(track_w,track_h)/2.0f;
+        const COLORREF track_bg=mix(style_.row,style_.text,12);
+        // Semi-transparent overlay track appears only while hovered/expanded.
+        if(ease>0.01) {
+            const unsigned track_alpha=unsigned(std::lround(ease*192.0));
+            fill_rounded(dc,r,track_r,track_bg,track_alpha);
+        }
+        // Up/down arrows disappear completely when collapsed to the narrow bar.
+        if(ease>0.05 && overlay_sb_model_.arrow>0 && (r.bottom-r.top)>=2*overlay_sb_model_.arrow) {
+            const RECT up{r.left,r.top,r.right,r.top+overlay_sb_model_.arrow};
+            const RECT down{r.left,r.bottom-overlay_sb_model_.arrow,r.right,r.bottom};
+            const int radius=std::max(2,std::min(overlay_sb_metrics_.expanded_width/4,overlay_sb_model_.arrow/4));
+            const double stroke=scrollbar_glyph_weight(overlay_sb_metrics_.expanded_width,style_.thick_icon_strokes);
+            const COLORREF pressed_bg=mix(track_bg,style_.selection,130);
+            const COLORREF pressed_ink=299*GetRValue(pressed_bg)+587*GetGValue(pressed_bg)+114*GetBValue(pressed_bg)>=128000
+                ? RGB(0,0,0) : RGB(255,255,255);
+            ensure_overlay_sb_arrows(radius,stroke,style_.text,pressed_ink);
+            for(int dir=0;dir<2;++dir) {
+                const scrollbar_part part=dir==0?scrollbar_part::up:scrollbar_part::down;
+                const RECT& box=dir==0?up:down;
+                const bool pressed=overlay_sb_model_.pressed==part && overlay_sb_hover_==part;
+                const bool hot=!suspended_ && overlay_sb_hover_==part;
+                if(pressed || hot) {
+                    const float box_r=std::min(float(box.right-box.left),float(box.bottom-box.top))/2.0f;
+                    fill_rounded(dc,box,box_r,pressed?style_.selection:style_.text,
+                        unsigned(std::lround(ease*(pressed?140.0:45.0))));
+                }
+                const auto& glyph=overlay_sb_arrows_[size_t((pressed?2:0)+dir)];
+                if(glyph) {
+                    const float gx=std::round(float(box.left+box.right-int(glyph->width))/2.0f);
+                    const float gy=std::round(float(box.top+box.bottom-int(glyph->height))/2.0f);
+                    const float glyph_opacity=float(ease*(suspended_?0.25:pressed?0.95:hot?0.85:0.65));
+                    draw_image(glyph,gx,gy,float(glyph->width),float(glyph->height),dc,glyph_opacity);
+                }
+            }
+        }
+        const auto tr=compute_overlay_thumb(overlay_sb_model_,overlay_sb_metrics_,int(r.right),int(r.top),ease);
+        const RECT thumb{tr.left,tr.top,tr.right,tr.bottom};
+        if(thumb.right>thumb.left && thumb.bottom>thumb.top) {
+            const bool pressed=overlay_sb_model_.pressed==scrollbar_part::thumb;
+            const bool hot=!suspended_ && overlay_sb_hover_==scrollbar_part::thumb;
+            const COLORREF thumb_color=pressed?style_.selection:style_.text;
+            const unsigned thumb_alpha=suspended_?45U:pressed?205U:hot?155U:unsigned(std::lround(95.0+15.0*ease));
+            const float thumb_r=std::min(float(thumb.right-thumb.left),float(thumb.bottom-thumb.top))/2.0f;
+            fill_rounded(dc,thumb,thumb_r,thumb_color,thumb_alpha);
+        }
+    }
     int page() const { const auto r = body(); return std::max(0L, r.bottom - r.top); }
     int count() const { return static_cast<int>(selected_.size()); }
     static D2D1_COLOR_F color(COLORREF c) { return D2D1::ColorF(GetRValue(c)/255.f, GetGValue(c)/255.f, GetBValue(c)/255.f); }
@@ -957,7 +1148,16 @@ class viewport {
         }
         return width;
     }
-    void sync_scrollbar() { scrollbar_.position(scroll_.target); }
+    void sync_scrollbar() {
+        scrollbar_.position(scroll_.target);
+        if(overlay_sb_active_) {
+            const int old_top=overlay_sb_model_.thumb_top();
+            const auto prev_hover=overlay_sb_hover_;
+            overlay_sb_model_.position=std::clamp(scroll_.target,0.0,overlay_sb_model_.maximum());
+            overlay_sb_hover_=!suspended_ && overlay_sb_hovered_?overlay_sb_model_.hit(overlay_sb_pointer_):scrollbar_part::none;
+            if(old_top!=overlay_sb_model_.thumb_top() || prev_hover!=overlay_sb_hover_) invalidate_overlay_scrollbar();
+        }
+    }
     void rebuild_group_layout(bool force=false) {
         unsigned artwork_rows=0;
         // Every group uses the panel's shared artwork columns and placement.
@@ -986,15 +1186,30 @@ class viewport {
     void layout() {
         if (!redraw_ || laying_out_ || !header_) return;
         laying_out_ = true;
-        const int old_width=body().right;
+        const int old_width=text_area_right();
         rebuild_group_layout();
-        const int thickness=scrollbar_control::metric(SM_CXVSCROLL,style_.scrollbar_dpi);
         const double content=group_layout_.content();
         // Never create a native horizontal bar: temporary column overflow while
         // resizing/refitting must not change the client height or flash nonclient UI.
         const auto bounds=client();
-        scrollbar_width_=style_.show_scrollbar && content>page() && page()>0?
-            std::min(thickness,int(bounds.right)):0;
+        const bool scrollable=style_.show_scrollbar && content>page() && page()>0;
+        if(style_.thin_scrollbar) {
+            overlay_sb_metrics_=compute_overlay_scrollbar_metrics(style_.scrollbar_dpi);
+            scrollbar_width_=0;
+            overlay_sb_active_=scrollable;
+            scrollbar_reserve_=overlay_sb_active_?std::min(overlay_sb_metrics_.expanded_width,int(bounds.right)):0;
+        } else {
+            const int thickness=scrollbar_control::metric(SM_CXVSCROLL,style_.scrollbar_dpi);
+            scrollbar_width_=scrollable?std::min(thickness,int(bounds.right)):0;
+            scrollbar_reserve_=scrollbar_width_;
+            if(overlay_sb_active_) {
+                cancel_overlay_scrollbar();
+                KillTimer(window_,overlay_sb_anim_timer); KillTimer(window_,overlay_sb_collapse_timer);
+                overlay_sb_anim_running_=false; overlay_sb_active_=false;
+                overlay_sb_hovered_=false; overlay_sb_hover_=scrollbar_part::none; overlay_sb_pointer_=-1;
+                overlay_sb_expand_=overlay_sb_target_=0.0;
+            }
+        }
         horizontal_=0;
         scroll_.extent(content,page());
         const auto r=client();
@@ -1002,6 +1217,21 @@ class viewport {
             style_.header_height,SWP_NOZORDER|SWP_NOACTIVATE);
         scrollbar_.layout(r.right-scrollbar_width_,r.bottom,scrollbar_width_,std::min(int(r.bottom),style_.header_height),
             scrollbar_control::metric(SM_CYVSCROLL,style_.scrollbar_dpi),content,page(),scroll_.target,style_.row_height,scrollbar_width_>0);
+        if(overlay_sb_active_) {
+            const int inset=std::min(int(r.bottom),style_.header_height);
+            const int length=std::max(0,int(r.bottom)-inset);
+            if(length!=overlay_sb_model_.length || overlay_sb_metrics_.expanded_width!=overlay_sb_model_.width ||
+               content!=overlay_sb_model_.content || page()!=overlay_sb_model_.page) {
+                cancel_overlay_scrollbar();
+            }
+            overlay_sb_model_.geometry(length,overlay_sb_metrics_.expanded_width,overlay_sb_metrics_.arrow_height,
+                content,page(),scroll_.target);
+        } else if(style_.thin_scrollbar) {
+            cancel_overlay_scrollbar();
+            KillTimer(window_,overlay_sb_anim_timer); KillTimer(window_,overlay_sb_collapse_timer);
+            overlay_sb_anim_running_=false; overlay_sb_hovered_=false; overlay_sb_hover_=scrollbar_part::none; overlay_sb_pointer_=-1;
+            overlay_sb_expand_=overlay_sb_target_=0.0;
+        }
         if(target_) {
             const auto next=D2D1::SizeU(std::max(1L,r.right),std::max(1L,r.bottom));
             const auto current=target_->GetPixelSize();
@@ -1013,7 +1243,7 @@ class viewport {
             }
         }
         laying_out_ = false;
-        if(old_width!=body().right) { NMHDR changed{}; notify(&changed,viewport_width_changed); }
+        if(old_width!=text_area_right()) { NMHDR changed{}; notify(&changed,viewport_width_changed); }
     }
     void animate() {
         if (scroll_.moving()) hide_tooltip();
@@ -1851,6 +2081,7 @@ class viewport {
             draw_group_columns(range.first,range.second,columns,nullptr);
             draw_search_overlay(nullptr);
             draw_drop_marker(nullptr);
+            draw_overlay_scrollbar(nullptr);
             target_->PopAxisAlignedClip(); if(FAILED(target_->EndDraw())) { discard_target(); drawn=false; invalidate_body(); }
         }
         if(!drawn) {
@@ -1902,6 +2133,7 @@ class viewport {
             draw_group_columns(range.first,range.second,columns,out);
             draw_search_overlay(out);
             draw_drop_marker(out);
+            draw_overlay_scrollbar(out);
             RestoreDC(out,saved);
             if(old_bitmap){BitBlt(dc,0,bounds.top,bounds.right,bounds.bottom-bounds.top,memory,0,bounds.top,SRCCOPY);SelectObject(memory,old_bitmap);}
             if(bitmap) DeleteObject(bitmap); if(memory) DeleteDC(memory);
@@ -1995,7 +2227,7 @@ class viewport {
         const int text_lines=style_.group_header_rows>=3 && g.third_line?3:2;
         const float text_y=y+(height-text_lines*h)/2;
         const int artwork_width=g.artwork_in_header?height*(int(g.cover)+int(g.artist_art)):0;
-        const float left=float(artwork_width+p), right=float(bounds.right-p);
+        const float left=float(artwork_width+p), right=float(text_area_right()-p);
         const int available=std::max(0,int(right-left)), left_width=available*2/3, right_width=available-left_width;
         const auto bg=mix(style_.row,style_.text,12);
         const auto primary=index==playing_group_?style_.focus:style_.text;
@@ -2106,6 +2338,9 @@ class viewport {
         }
         case WM_DESTROY:
             scrollbar_.destroy();
+            cancel_overlay_scrollbar(false);
+            KillTimer(window_,overlay_sb_anim_timer); KillTimer(window_,overlay_sb_collapse_timer); KillTimer(window_,overlay_sb_repeat_timer);
+            overlay_sb_anim_running_=false;
             cancel_edit();
             stop_timer(); KillTimer(window_,drag_timer); KillTimer(window_,dirty_timer); KillTimer(window_,playback_timer);
             if (tooltip_) { DestroyWindow(tooltip_); tooltip_=nullptr; }
@@ -2141,8 +2376,12 @@ class viewport {
         case viewport_drop_hit: drop_hit(*reinterpret_cast<viewport_drop_position*>(lp)); return 0;
         case viewport_drop_clear: drop_slot_=-1; invalidate_body(); return 0;
         case viewport_horizontal_offset: return horizontal_;
-        case viewport_content_width: return body().right;
+        case viewport_content_width: return text_area_right();
         case viewport_scrollbar_capture:
+            if(overlay_sb_active_ && overlay_sb_model_.pressed!=scrollbar_part::none && GetCapture()==window_) {
+                if(wp==VK_ESCAPE) cancel_overlay_scrollbar();
+                return TRUE;
+            }
             if(GetCapture()!=scrollbar_.window() || !scrollbar_.window()) return FALSE;
             if(wp==VK_ESCAPE) scrollbar_.cancel();
             return TRUE;
@@ -2176,16 +2415,44 @@ class viewport {
         case WM_GETFONT: return reinterpret_cast<LRESULT>(font_);
         case WM_SETREDRAW: redraw_=wp!=0; if (redraw_) { layout(); invalidate_body(); } return 0;
         case WM_SETTINGCHANGE: layout(); invalidate_body(); return 0;
-        case WM_SIZE: scrollbar_.cancel(); cancel_edit(); hide_tooltip(); layout(); invalidate_body(); return 0;
+        case WM_SIZE: scrollbar_.cancel(); cancel_overlay_scrollbar(); cancel_edit(); hide_tooltip(); layout(); invalidate_body(); return 0;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: paint(); return 0;
         case WM_PRINTCLIENT: paint(reinterpret_cast<HDC>(wp)); return 0;
-        case WM_SETFOCUS: case WM_KILLFOCUS: scrollbar_.cancel(); cancel_edit(); hide_tooltip(); invalidate_row(focus_); return 0;
+        case WM_SETFOCUS: case WM_KILLFOCUS: scrollbar_.cancel(); cancel_overlay_scrollbar(); cancel_edit(); hide_tooltip(); invalidate_row(focus_); return 0;
         case WM_SHOWWINDOW:
-            if (!wp) { scrollbar_.cancel(); cancel_edit(); hide_tooltip(); scroll_.cancel_inertia(); stop_timer(); KillTimer(window_,playback_timer); play_timer_running_=false; }
-            else animate();
+            if (!wp) {
+                scrollbar_.cancel(); cancel_overlay_scrollbar();
+                KillTimer(window_,overlay_sb_anim_timer); KillTimer(window_,overlay_sb_collapse_timer);
+                overlay_sb_anim_running_=false; overlay_sb_hovered_=false; overlay_sb_hover_=scrollbar_part::none; overlay_sb_pointer_=-1;
+                overlay_sb_expand_=overlay_sb_target_=0.0;
+                cancel_edit(); hide_tooltip(); scroll_.cancel_inertia(); stop_timer(); KillTimer(window_,playback_timer); play_timer_running_=false;
+            } else animate();
             break;
         case WM_TIMER:
+            if(wp==overlay_sb_anim_timer) { tick_overlay_sb_anim(); return 0; }
+            if(wp==overlay_sb_collapse_timer) {
+                KillTimer(window_,overlay_sb_collapse_timer);
+                if(overlay_sb_active_ && !overlay_sb_hovered_ && overlay_sb_model_.pressed==scrollbar_part::none)
+                    set_overlay_sb_target(0.0);
+                return 0;
+            }
+            if(wp==overlay_sb_repeat_timer) {
+                if(overlay_sb_active_ && overlay_sb_model_.pressed!=scrollbar_part::none && overlay_sb_model_.pressed!=scrollbar_part::thumb) {
+                    if(!overlay_sb_repeat_) { overlay_sb_repeat_=true; SetTimer(window_,overlay_sb_repeat_timer,60,nullptr); }
+                    POINT p{}; GetCursorPos(&p); ScreenToClient(window_,&p);
+                    const RECT sbr=overlay_sb_rect();
+                    const bool inside=p.x>=sbr.left && p.x<sbr.right && p.y>=sbr.top && p.y<sbr.bottom;
+                    overlay_sb_hovered_=inside;
+                    overlay_sb_pointer_=inside?int(p.y-sbr.top):-1;
+                    overlay_sb_hover_=inside?overlay_sb_model_.hit(overlay_sb_pointer_):scrollbar_part::none;
+                    overlay_sb_scroll_to(overlay_sb_model_.step(overlay_sb_pointer_,style_.row_height));
+                    invalidate_overlay_scrollbar();
+                } else {
+                    KillTimer(window_,overlay_sb_repeat_timer); overlay_sb_repeat_=false;
+                }
+                return 0;
+            }
             if(wp==drag_timer) {
                 if(!mouse_down_ || drag_sent_ || suspended_ || !(GetKeyState(VK_LBUTTON)&0x8000)) { KillTimer(window_,drag_timer); return 0; }
                 POINT point{}; GetCursorPos(&point); ScreenToClient(window_,&point);
@@ -2196,7 +2463,7 @@ class viewport {
                 const auto now=GetTickCount64(); const double elapsed=double(now-last_frame_); last_frame_=now;
                 if (scroll_.tick(elapsed)) invalidate_body();
                 sync_scrollbar();
-                if (!scroll_.moving()) stop_timer();
+                if (!scroll_.moving()) { stop_timer(); if(overlay_sb_active_) invalidate_overlay_scrollbar(); }
                 return 0;
             }
             if (wp==dirty_timer) {
@@ -2226,8 +2493,34 @@ class viewport {
             hide_tooltip();
             click_group_=drag_group_=-1;
             if (suspended_) return 0;
-            SetFocus(window_); scroll_.interrupt(style_.row_height); animate();
             mouse_start_={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+            if(in_overlay_scrollbar(mouse_start_)) {
+                SetFocus(window_);
+                if(!overlay_sb_active_ || suspended_) return 0;
+                const RECT sbr=overlay_sb_rect();
+                const int local_y=int(mouse_start_.y-sbr.top);
+                KillTimer(window_,overlay_sb_collapse_timer);
+                KillTimer(window_,overlay_sb_anim_timer);
+                overlay_sb_anim_running_=false;
+                overlay_sb_hovered_=true;
+                overlay_sb_expand_=overlay_sb_target_=1.0;
+                overlay_sb_pointer_=local_y;
+                overlay_sb_hover_=overlay_sb_model_.hit(local_y);
+                cancel_edit(); clear_special_hover(); clear_search_link_hover();
+                overlay_sb_model_.begin(local_y);
+                if(overlay_sb_model_.pressed==scrollbar_part::none) { invalidate_overlay_scrollbar(); return 0; }
+                SetCapture(window_);
+                invalidate_overlay_scrollbar();
+                // Shift+click moves the thumb straight to the pointer, then drags it.
+                if((wp&MK_SHIFT) && overlay_sb_model_.jump()) overlay_sb_scroll_to(overlay_sb_model_.drag(local_y));
+                if(overlay_sb_model_.pressed!=scrollbar_part::thumb) {
+                    overlay_sb_scroll_to(overlay_sb_model_.step(local_y,style_.row_height));
+                    overlay_sb_repeat_=false;
+                    SetTimer(window_,overlay_sb_repeat_timer,400,nullptr);
+                }
+                return 0;
+            }
+            SetFocus(window_); scroll_.interrupt(style_.row_height); animate();
             const int group=group_header_hit(mouse_start_);
             if(group>=0) {
                 click_link_row_=click_link_col_=-1; click_link_secondary_=false;
@@ -2266,25 +2559,64 @@ class viewport {
             return 0;
         }
         case WM_SETCURSOR:
+            if(LOWORD(lp)==HTCLIENT && overlay_sb_active_ && (overlay_sb_hovered_ || overlay_sb_model_.pressed!=scrollbar_part::none)) {
+                SetCursor(LoadCursor(nullptr,IDC_ARROW)); return TRUE;
+            }
             if(LOWORD(lp)==HTCLIENT && style_.search_mode && (hover_link_row_>=0 || hover_link_group_>=0)) {
                 SetCursor(LoadCursor(nullptr,IDC_HAND)); return TRUE;
             }
             break;
-        case WM_MOUSELEAVE: clear_special_hover(); clear_search_link_hover(); hide_tooltip(); hover_row_=-1; return 0;
+        case WM_MOUSELEAVE:
+            clear_special_hover(); clear_search_link_hover(); hide_tooltip(); hover_row_=-1;
+            if(overlay_sb_active_) {
+                const bool was_hot=overlay_sb_hovered_ || overlay_sb_hover_!=scrollbar_part::none;
+                overlay_sb_hovered_=false; overlay_sb_hover_=scrollbar_part::none; overlay_sb_pointer_=-1;
+                if(overlay_sb_model_.pressed==scrollbar_part::none && overlay_sb_target_>0.0)
+                    SetTimer(window_,overlay_sb_collapse_timer,300,nullptr);
+                if(was_hot) invalidate_overlay_scrollbar();
+            }
+            return 0;
         case WM_MOUSEHOVER: show_tooltip(); return 0;
-        case WM_MOUSEMOVE:
-            if(edit_row_>=0) { move_edit({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)}); return 0; }
-            if(!mouse_down_ && !touching_) track_hover({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});
+        case WM_MOUSEMOVE: {
+            const POINT move_pt{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+            if(overlay_sb_active_ && overlay_sb_model_.pressed!=scrollbar_part::none) {
+                const RECT sbr=overlay_sb_rect();
+                const bool inside=move_pt.x>=sbr.left && move_pt.x<sbr.right && move_pt.y>=sbr.top && move_pt.y<sbr.bottom;
+                overlay_sb_hovered_=inside;
+                overlay_sb_pointer_=inside?int(move_pt.y-sbr.top):-1;
+                const auto next_part=inside?overlay_sb_model_.hit(overlay_sb_pointer_):scrollbar_part::none;
+                if(next_part!=overlay_sb_hover_) { overlay_sb_hover_=next_part; invalidate_overlay_scrollbar(); }
+                if(overlay_sb_model_.pressed==scrollbar_part::thumb) overlay_sb_scroll_to(overlay_sb_model_.drag(int(move_pt.y-sbr.top)));
+                return 0;
+            }
+            if(edit_row_>=0) { move_edit(move_pt); return 0; }
+            if(!mouse_down_ && !touching_) {
+                if(overlay_sb_active_) {
+                    update_overlay_sb_hover(move_pt);
+                    if(overlay_sb_hovered_) {
+                        TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,window_,0};
+                        TrackMouseEvent(&track);
+                        return 0;
+                    }
+                }
+                track_hover(move_pt);
+            }
             if (mouse_down_ && !drag_sent_ && !suspended_ && GetTickCount64()-mouse_down_time_>=150 &&
-                (std::abs(GET_X_LPARAM(lp)-mouse_start_.x)>=GetSystemMetrics(SM_CXDRAG) ||
-                 std::abs(GET_Y_LPARAM(lp)-mouse_start_.y)>=GetSystemMetrics(SM_CYDRAG))) {
+                (std::abs(move_pt.x-mouse_start_.x)>=GetSystemMetrics(SM_CXDRAG) ||
+                 std::abs(move_pt.y-mouse_start_.y)>=GetSystemMetrics(SM_CYDRAG))) {
                 drag_sent_=true; KillTimer(window_,drag_timer); hide_tooltip();
                 if(drag_group_>=0) { viewport_group_request request; request.group=drag_group_; notify(&request.hdr,viewport_group_drag); }
                 else { NMLISTVIEW drag{}; drag.iItem=focus_; drag.ptAction=mouse_start_; notify(&drag.hdr,LVN_BEGINDRAG); }
             }
             return 0;
+        }
         case WM_LBUTTONUP: {
             const POINT up_pt{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+            if(overlay_sb_active_ && overlay_sb_model_.pressed!=scrollbar_part::none) {
+                cancel_overlay_scrollbar();
+                update_overlay_sb_hover(up_pt);
+                return 0;
+            }
             if(edit_row_>=0) { finish_edit(up_pt); return 0; }
             KillTimer(window_,drag_timer);
             const bool fire_row_link=click_link_row_>=0 && !drag_sent_ && !suspended_;
@@ -2310,18 +2642,27 @@ class viewport {
             }
             return 0;
         }
-        case WM_CAPTURECHANGED: cancel_edit(); click_link_row_=click_link_col_=-1; click_link_secondary_=false; click_link_group_=click_link_slot_=-1; KillTimer(window_,drag_timer); mouse_down_=drag_sent_=defer_single_=false; drag_group_=-1; return 0;
+        case WM_CAPTURECHANGED: cancel_overlay_scrollbar(false); cancel_edit(); click_link_row_=click_link_col_=-1; click_link_secondary_=false; click_link_group_=click_link_slot_=-1; KillTimer(window_,drag_timer); mouse_down_=drag_sent_=defer_single_=false; drag_group_=-1; return 0;
         case WM_CANCELMODE:
-            cancel_edit(); clear_special_hover(); clear_search_link_hover();
+            cancel_overlay_scrollbar(); cancel_edit(); clear_special_hover(); clear_search_link_hover();
             click_link_row_=click_link_col_=-1; click_link_secondary_=false;
             click_link_group_=click_link_slot_=-1;
             KillTimer(window_,drag_timer);
             touching_=mouse_down_=drag_sent_=false; drag_group_=-1; scroll_.cancel_inertia(); if (GetCapture()==window_) ReleaseCapture(); return 0;
+        case WM_CONTEXTMENU:
+            if(overlay_sb_active_ && lp!=LPARAM(-1)) {
+                POINT pt{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+                ScreenToClient(window_,&pt);
+                if(in_overlay_scrollbar(pt)) return 0;
+            }
+            break;
         case WM_RBUTTONDOWN: {
             hide_tooltip();
             if (suspended_) return 0;
+            const POINT rpt{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+            if(in_overlay_scrollbar(rpt)) return 0;
             SetFocus(window_); scroll_.interrupt(style_.row_height); animate();
-            const int row=hit({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});
+            const int row=hit(rpt);
             if (row>=0 && !selected_[row]) select(row,false,false);
             return 0;
         }
@@ -2329,6 +2670,18 @@ class viewport {
             const int group=click_group_; click_group_=-1;
             if (suspended_) return 0;
             hide_tooltip();
+            const POINT dbl_pt{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+            if(in_overlay_scrollbar(dbl_pt)) {
+                if(wp&MK_SHIFT) return message(WM_LBUTTONDOWN,wp,lp);
+                const RECT sbr=overlay_sb_rect();
+                const int local_y=int(dbl_pt.y-sbr.top);
+                const auto part=overlay_sb_model_.hit(local_y);
+                cancel_overlay_scrollbar();
+                if(part==scrollbar_part::thumb) { NMHDR request{}; notify(&request,viewport_show_playing); }
+                else if(part==scrollbar_part::up) overlay_sb_scroll_to(0);
+                else if(part==scrollbar_part::down) overlay_sb_scroll_to(overlay_sb_model_.maximum());
+                return 0;
+            }
             // Toggle the header the first click hit, from its state at that
             // click. Selecting a collapsed group focuses its first track, and
             // revealing that track can expand the group before this message;
@@ -2340,13 +2693,13 @@ class viewport {
                 }
                 return 0;
             }
-            if(begin_edit({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)})) { cancel_edit(); return 0; }
-            const int row=hit({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});
+            if(begin_edit(dbl_pt)) { cancel_edit(); return 0; }
+            const int row=hit(dbl_pt);
             if (row>=0) { focus(row); NMITEMACTIVATE item{}; item.iItem=row; notify(&item.hdr,NM_DBLCLK); }
             return 0;
         }
         case WM_GESTURE: {
-            cancel_edit();
+            cancel_overlay_scrollbar(); cancel_edit();
             GESTUREINFO info{sizeof(info)};
             if (!GetGestureInfo(reinterpret_cast<HGESTUREINFO>(lp),&info)) break;
             if (info.dwID!=GID_PAN) break; // DefWindowProc closes unhandled gesture handles.
@@ -2526,6 +2879,7 @@ class viewport {
         }
         case style_message: {
             scrollbar_.cancel();
+            cancel_overlay_scrollbar();
             cancel_edit();
             const auto next=*reinterpret_cast<const viewport_style*>(lp);
             const bool group_height_changed=next.group_header_rows!=style_.group_header_rows;
@@ -2559,7 +2913,7 @@ class viewport {
             }
             return 0;
         }
-        case reset_scroll_message: scrollbar_.cancel(); hide_tooltip(); scroll_.reset(); stop_timer(); sync_scrollbar(); invalidate_body(); return 0;
+        case reset_scroll_message: scrollbar_.cancel(); cancel_overlay_scrollbar(); hide_tooltip(); scroll_.reset(); stop_timer(); sync_scrollbar(); invalidate_body(); return 0;
         case get_anchor_message: {
             *reinterpret_cast<viewport_scroll_anchor*>(lp)=anchor_at(scroll_.target); return 0;
         }
@@ -2578,20 +2932,24 @@ class viewport {
             if(redraw_) layout(); // The extent must include the current rows.
             const double position=anchor_position(*reinterpret_cast<const viewport_scroll_anchor*>(lp));
             if(position<0) return 0;
-            scrollbar_.cancel(); cancel_edit(); hide_tooltip(); stop_timer();
+            scrollbar_.cancel(); cancel_overlay_scrollbar(); cancel_edit(); hide_tooltip(); stop_timer();
             scroll_.reset(position); sync_scrollbar(); invalidate_body(); return 0;
         }
         case suspend_input_message:
-            cancel_edit(); clear_special_hover(); clear_search_link_hover();
+            cancel_overlay_scrollbar(); cancel_edit(); clear_special_hover(); clear_search_link_hover();
             click_link_row_=click_link_col_=-1; click_link_secondary_=false;
             click_link_group_=click_link_slot_=-1;
             suspended_=wp!=0; scrollbar_.enable(!suspended_);
             if (suspended_) {
+                KillTimer(window_,overlay_sb_anim_timer); KillTimer(window_,overlay_sb_collapse_timer);
+                overlay_sb_anim_running_=false; overlay_sb_hovered_=false; overlay_sb_hover_=scrollbar_part::none; overlay_sb_pointer_=-1;
+                overlay_sb_expand_=overlay_sb_target_=0.0;
                 hide_tooltip(); hover_row_=-1; drop_slot_=-1; KillTimer(window_,drag_timer);
                 scroll_.cancel_inertia(); stop_timer(); touching_=mouse_down_=drag_sent_=false; drag_group_=-1;
                 if (GetCapture()==window_) ReleaseCapture();
                 cache_.clear();
-            } else animate();
+                invalidate_overlay_scrollbar();
+            } else { animate(); invalidate_overlay_scrollbar(); }
             return 0;
         case measure_column_message:
             return measure_column(*reinterpret_cast<const viewport_column_measure*>(lp));

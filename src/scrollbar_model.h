@@ -61,4 +61,59 @@ struct scrollbar_model {
         return std::clamp(position+delta,0.0,maximum());
     }
 };
+
+// Thin overlay scrollbar metrics and smooth expand/collapse geometry.
+// Expanded width is 12 logical px (reduced from Windows' 17px SM_CXVSCROLL for a
+// balanced expanded/collapsed ratio); collapsed thin thumb is 3 logical px with
+// arrows and track hidden.
+struct overlay_scrollbar_metrics {
+    int expanded_width=12;
+    int thin_width=3;
+    int thin_margin=2;
+    int expanded_inset=2;
+    int arrow_height=12;
+    int collapsed_pad=3;
+};
+inline overlay_scrollbar_metrics compute_overlay_scrollbar_metrics(unsigned dpi) {
+    auto scale=[&](int px) { return std::max(1,int(std::lround(px*std::max(1U,dpi)/96.0))); };
+    overlay_scrollbar_metrics m{};
+    m.expanded_width=std::max(8,scale(12));
+    m.thin_width=std::max(2,scale(3));
+    m.thin_margin=std::max(1,scale(2));
+    m.expanded_inset=std::max(1,scale(2));
+    m.arrow_height=m.expanded_width;
+    m.collapsed_pad=std::max(2,scale(3));
+    return m;
+}
+struct overlay_thumb_rect { int left=0, top=0, right=0, bottom=0; };
+// Interpolate thumb bounds between narrow (t=0, no arrows, full travel) and
+// expanded (t=1, semi-transparent track with up/down arrows).
+inline overlay_thumb_rect compute_overlay_thumb(
+    const scrollbar_model& expanded_model,
+    const overlay_scrollbar_metrics& metrics,
+    int right_edge,int top_offset,double t) {
+    t=std::clamp(t,0.0,1.0);
+    scrollbar_model collapsed_model=expanded_model;
+    collapsed_model.geometry(
+        expanded_model.length,
+        std::max(expanded_model.width,metrics.expanded_width),
+        metrics.collapsed_pad,
+        expanded_model.content,
+        expanded_model.page,
+        expanded_model.position);
+    const int left0=right_edge-metrics.thin_margin-metrics.thin_width;
+    const int right0=right_edge-metrics.thin_margin;
+    const int top0=top_offset+collapsed_model.thumb_top();
+    const int bot0=top0+collapsed_model.thumb_length();
+    const int left1=right_edge-metrics.expanded_width+metrics.expanded_inset;
+    const int right1=right_edge-metrics.expanded_inset;
+    const int top1=top_offset+expanded_model.thumb_top();
+    const int bot1=top1+expanded_model.thumb_length();
+    auto lerp=[&](int a,int b) { return int(std::lround(a+(b-a)*t)); };
+    const int l=lerp(left0,left1);
+    const int r=std::max(l+1,lerp(right0,right1));
+    const int tp=lerp(top0,top1);
+    const int bt=std::max(tp+1,lerp(bot0,bot1));
+    return {l,tp,r,bt};
+}
 }

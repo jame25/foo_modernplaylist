@@ -26,6 +26,7 @@ struct viewport_style {
     artwork_settings artwork;
     int cover_margin=4;
     bool show_scrollbar=true;
+    bool thin_scrollbar=false;
     unsigned scrollbar_dpi=96;
     bool thick_icon_strokes=false;
     bool rounded_corners=false;
