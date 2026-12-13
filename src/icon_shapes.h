@@ -591,9 +591,11 @@ inline std::shared_ptr<cover_pixels> prohibited_cursor_pixels(unsigned size) {
 // premultiplied BGRA. Only corner/border pixels run subpixel sampling so wide
 // search bars and tooltips stay fast at every DPI.
 inline std::shared_ptr<cover_pixels> rounded_rect_pixels(unsigned width,unsigned height,double radius,uint32_t fill_color,
-    unsigned fill_opacity=255,bool has_border=false,uint32_t border_color=0,unsigned border_opacity=255) {
+    unsigned fill_opacity=255,bool has_border=false,uint32_t border_color=0,unsigned border_opacity=255,
+    bool round_left=true,bool round_right=true) {
     width=std::clamp(width,1U,4096U); height=std::clamp(height,1U,4096U);
-    radius=std::clamp(radius,0.0,std::min(width,height)/2.0);
+    const double max_r=(round_left && round_right)?std::min(width,height)/2.0:std::min(double(width),height/2.0);
+    radius=(round_left || round_right)?std::clamp(radius,0.0,max_r):0.0;
     fill_opacity=std::min(fill_opacity,255U);
     border_opacity=std::min(border_opacity,255U);
     auto pixels=std::make_shared<cover_pixels>();
@@ -611,13 +613,13 @@ inline std::shared_ptr<cover_pixels> rounded_rect_pixels(unsigned width,unsigned
     const unsigned band=unsigned(std::ceil(radius))+2;
     auto inside_outer=[&](double x,double y) {
         if(x<0 || y<0 || x>=width || y>=height) return false;
-        const double dx=x<radius?radius-x:x>end_x?x-end_x:0.0;
+        const double dx=(round_left && x<radius)?radius-x:(round_right && x>end_x)?x-end_x:0.0;
         const double dy=y<radius?radius-y:y>end_y?y-end_y:0.0;
         return dx*dx+dy*dy<=radius*radius;
     };
     auto inside_inner=[&](double x,double y) {
         if(x<1.0 || y<1.0 || x>=width-1.0 || y>=height-1.0) return false;
-        const double dx=x<1.0+inner_r?1.0+inner_r-x:x>inner_end_x?x-inner_end_x:0.0;
+        const double dx=(round_left && x<1.0+inner_r)?1.0+inner_r-x:(round_right && x>inner_end_x)?x-inner_end_x:0.0;
         const double dy=y<1.0+inner_r?1.0+inner_r-y:y>inner_end_y?y-inner_end_y:0.0;
         return dx*dx+dy*dy<=inner_r*inner_r;
     };
@@ -625,7 +627,7 @@ inline std::shared_ptr<cover_pixels> rounded_rect_pixels(unsigned width,unsigned
         const bool y_edge=y<band || y+band>=height;
         for(unsigned x=0;x<width;++x) {
             const size_t i=(size_t(y)*width+x)*4;
-            const bool x_edge=x<band || x+band>=width;
+            const bool x_edge=(round_left && x<band) || (round_right && x+band>=width) || (has_border && (x<2 || x+2>=width));
             if(!y_edge && !x_edge) {
                 pixels->bgra[i]=solid_b; pixels->bgra[i+1]=solid_g;
                 pixels->bgra[i+2]=solid_r; pixels->bgra[i+3]=solid_a;

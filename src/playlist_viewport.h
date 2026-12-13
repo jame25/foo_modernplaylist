@@ -98,6 +98,7 @@ struct viewport_group_request { NMHDR hdr{}; int group=-1; bool load=true; unsig
 struct viewport_search {
     std::vector<std::wstring> terms;
     std::wstring overlay;
+    std::wstring notice;
     COLORREF color=0;
     bool found=true;
     unsigned field=0;

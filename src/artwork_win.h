@@ -127,10 +127,11 @@ inline void tint_artwork_gdi(HDC dc,RECT r,COLORREF color,unsigned opacity) {
     draw_artwork_gdi(dc,pixel,r.left,r.top,r.right-r.left,r.bottom-r.top,opacity);
 }
 inline void fill_rounded_rect_gdi(HDC dc,RECT r,double radius,COLORREF color,unsigned opacity=255,
-    bool has_border=false,COLORREF border_color=0,unsigned border_opacity=255) {
+    bool has_border=false,COLORREF border_color=0,unsigned border_opacity=255,
+    bool round_left=true,bool round_right=true) {
     const int w=r.right-r.left, h=r.bottom-r.top;
     if(w<=0 || h<=0) return;
-    const auto pixels=rounded_rect_pixels(unsigned(w),unsigned(h),radius,color,opacity,has_border,border_color,border_opacity);
+    const auto pixels=rounded_rect_pixels(unsigned(w),unsigned(h),radius,color,opacity,has_border,border_color,border_opacity,round_left,round_right);
     draw_artwork_gdi(dc,*pixels,r.left,r.top,w,h);
 }
 // Render a top-level popup window (drag box or hover tooltip) with 4x4-antialiased

@@ -169,4 +169,49 @@ inline int next_columns_table_text_subitem(int current_sub, bool locked, bool ba
     if (pos < 0) return backward ? order[2] : order[0];
     return order[size_t((pos + (backward ? 2 : 1)) % 3)];
 }
+// Serialize and restore user-adjusted Panel Settings -> Columns table widths
+// in logical 96-DPI pixels so compacted layouts persist across sessions.
+inline constexpr int columns_table_min_width = 16;
+inline constexpr int columns_table_max_width = 1000;
+inline std::string serialize_columns_table_widths(const std::array<int, columns_table_count>& widths) {
+    std::string out;
+    for (int i = 0; i < columns_table_count; ++i) {
+        if (i) out.push_back(',');
+        out += std::to_string(std::clamp(widths[size_t(i)], columns_table_min_width, columns_table_max_width));
+    }
+    return out;
+}
+inline bool deserialize_columns_table_widths(const std::string& raw, std::array<int, columns_table_count>& out) {
+    if (raw.empty()) return false;
+    std::array<int, columns_table_count> parsed{};
+    size_t pos = 0;
+    for (int i = 0; i < columns_table_count; ++i) {
+        if (pos >= raw.size()) return false;
+        const size_t comma = raw.find(',', pos);
+        if (i + 1 < columns_table_count && comma == std::string::npos) return false;
+        if (i + 1 == columns_table_count && comma != std::string::npos) return false;
+        const size_t end = comma == std::string::npos ? raw.size() : comma;
+        if (end <= pos || end - pos > 6) return false;
+        int val = 0;
+        for (size_t k = pos; k < end; ++k) {
+            if (raw[k] < '0' || raw[k] > '9') return false;
+            val = val * 10 + (raw[k] - '0');
+        }
+        if (val <= 0) return false;
+        parsed[size_t(i)] = std::clamp(val, columns_table_min_width, columns_table_max_width);
+        pos = end + 1;
+    }
+    out = parsed;
+    return true;
+}
+// Minimum content-fitted pixel width for a single Columns table column when the
+// user double-clicks its header divider (ignoring the header label so columns
+// can be compacted to remove horizontal scrolling while keeping cell content readable).
+inline int compute_columns_table_autofit_width(int col_index, int content_width, int checkbox_width, int pad_x, int floor_px) {
+    if (col_index < 0 || col_index >= columns_table_count) return std::max(1, floor_px);
+    if (col_index == 1 || col_index == 2 || col_index == 3 || col_index == 7) {
+        return std::max(floor_px, checkbox_width);
+    }
+    return std::max(floor_px, content_width + pad_x);
+}
 }

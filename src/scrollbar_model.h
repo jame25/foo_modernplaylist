@@ -116,4 +116,14 @@ inline overlay_thumb_rect compute_overlay_thumb(
     const int bt=std::max(tp+1,lerp(bot0,bot1));
     return {l,tp,r,bt};
 }
+// Neutral monotonic opacity progression for the thin overlay scrollbar thumb
+// (suspended < idle_collapsed <= idle_expanded < hover < dragging), matching
+// Windows 11 Fluent contrast so hover is not overly dark and dragging is
+// always clearly deeper than hover regardless of host selection color.
+inline unsigned overlay_scrollbar_thumb_alpha(bool suspended,bool pressed,bool hot,double ease) {
+    if(suspended) return 35U;
+    if(pressed) return 155U;
+    if(hot) return 115U;
+    return unsigned(std::lround(75.0+10.0*std::clamp(ease,0.0,1.0)));
+}
 }

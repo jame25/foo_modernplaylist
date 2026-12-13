@@ -61,14 +61,17 @@ constexpr UINT header_divider_timer = 10; // The column header's hover delay.
 constexpr UINT zoom_indicator_timer = 11, zoom_indicator_ms = 1500;
 constexpr UINT status_notice_timer = 12, status_notice_ms = 2500;
 constexpr UINT search_history_timer = 13;
+constexpr UINT paste_notice_timer = 14, paste_notice_ms = 4000;
 // Global persistent search history shared across panels and restarts.
 constexpr GUID guid_search_history = { 0x6f7b9a41, 0x2c4e, 0x4b93, { 0x8d, 0x52, 0x1a, 0x90, 0x3b, 0xc4, 0x77, 0x21 } };
 cfg_string cfg_search_history(guid_search_history, "");
 // Global persistent custom column and grouping template catalogs shared across panels.
 constexpr GUID guid_shared_columns = { 0x9c42e81b, 0x7f13, 0x4a65, { 0xa2, 0x19, 0x5e, 0x83, 0x4d, 0x71, 0xc0, 0x38 } };
 constexpr GUID guid_shared_groups  = { 0x4e71b30a, 0x52d8, 0x4c9e, { 0x91, 0x64, 0x2b, 0xf7, 0x8a, 0x35, 0x1e, 0x92 } };
+constexpr GUID guid_columns_table_widths = { 0x7a31d9c4, 0x8b62, 0x4e15, { 0x94, 0x2f, 0x6c, 0x18, 0xb5, 0x3a, 0xe7, 0x09 } };
 cfg_string cfg_shared_columns(guid_shared_columns, "");
 cfg_string cfg_shared_groups(guid_shared_groups, "");
+cfg_string cfg_columns_table_widths(guid_columns_table_widths, "");
 class playlist_view;
 std::vector<playlist_view*> active_panels;
 std::string next_shared_id(char prefix) {
@@ -670,6 +673,7 @@ struct panel_settings_data : dialog_theme {
     bool columns_inline_committing_=false, columns_inline_combo_ok_=false, columns_inline_refocus_list_=false;
     int columns_click_row_=-1;
     bool columns_click_was_selected_=false;
+    bool columns_table_widths_dirty_=false;
     int scroll[7]{}, content[7]{};
     bool scroll_dark[7]{}; // Theme applied to a page's own scrollbar.
     int column=-1, group=-1; // Entries shown by the inline Columns/Groups editors.
@@ -1339,6 +1343,94 @@ void start_inline_column_combo(HWND page,panel_settings_data& data,int row,int c
     SetFocus(combo);
     PostMessageW(combo,CB_SHOWDROPDOWN,TRUE,0);
 }
+int columns_table_dpi(HWND list) {
+    HDC dc=list?GetDC(list):nullptr;
+    const int dpi=dc?GetDeviceCaps(dc,LOGPIXELSX):96;
+    if(dc) ReleaseDC(list,dc);
+    return std::max(1,dpi);
+}
+void save_columns_table_widths(HWND list,int override_col=-1,int override_width=-1) {
+    if(!list || !IsWindow(list)) return;
+    const int dpi=columns_table_dpi(list);
+    std::array<int,modern_playlist::columns_table_count> logical{};
+    for(int i=0;i<modern_playlist::columns_table_count;++i) {
+        const int phys=(i==override_col && override_width>0)
+            ? override_width
+            : std::max(1,ListView_GetColumnWidth(list,i));
+        logical[size_t(i)]=std::clamp(MulDiv(phys,96,dpi),
+            modern_playlist::columns_table_min_width,modern_playlist::columns_table_max_width);
+    }
+    cfg_columns_table_widths=modern_playlist::serialize_columns_table_widths(logical).c_str();
+}
+bool load_columns_table_widths(int dpi,std::array<int,modern_playlist::columns_table_count>& out) {
+    std::array<int,modern_playlist::columns_table_count> logical{};
+    if(!modern_playlist::deserialize_columns_table_widths(cfg_columns_table_widths.get().c_str(),logical))
+        return false;
+    const int safe_dpi=std::max(1,dpi);
+    for(int i=0;i<modern_playlist::columns_table_count;++i)
+        out[size_t(i)]=std::max(1,MulDiv(logical[size_t(i)],safe_dpi,96));
+    return true;
+}
+void autofit_columns_table_column(HWND list,panel_settings_data& data,int col) {
+    if(!list || !IsWindow(list) || col<0 || col>=modern_playlist::columns_table_count) return;
+    HDC dc=GetDC(list);
+    const int dpi=std::max(1,dc?GetDeviceCaps(dc,LOGPIXELSX):96);
+    HFONT font=reinterpret_cast<HFONT>(SendMessageW(list,WM_GETFONT,0,0));
+    if(!font) font=reinterpret_cast<HFONT>(SendMessageW(GetParent(list),WM_GETFONT,0,0));
+    HGDIOBJ old_font=(dc && font)?SelectObject(dc,font):nullptr;
+    auto spx=[dpi](int v) { return MulDiv(v,dpi,96); };
+    auto measure=[dc](const wchar_t* s) -> int {
+        if(!dc || !s || !*s) return 0;
+        SIZE sz{}; GetTextExtentPoint32W(dc,s,int(wcslen(s)),&sz);
+        return int(sz.cx);
+    };
+    RECT item_rc{};
+    const int row_h=(ListView_GetItemCount(list)>0 && ListView_GetItemRect(list,0,&item_rc,LVIR_BOUNDS) && item_rc.bottom>item_rc.top)
+        ? int(item_rc.bottom-item_rc.top) : spx(20);
+    const int pad_x=std::max(4,row_h/4);
+    const int checkbox_box=std::clamp(row_h*58/100,11,20);
+    const int checkbox_w=std::max(spx(26),checkbox_box+spx(12));
+    int content_w=0, extra_pad=0, floor_px=spx(26);
+    if(col==col_tbl_title) {
+        for(const auto& c:data.state.columns) content_w=std::max(content_w,measure(wide(c.title.c_str()).c_str()));
+        extra_pad=spx(16); floor_px=spx(36);
+    } else if(col==col_tbl_ref) {
+        for(const auto& c:data.state.columns) content_w=std::max(content_w,measure(wide(c.ref.c_str()).c_str()));
+        extra_pad=spx(16); floor_px=spx(36);
+    } else if(col==col_tbl_align) {
+        for(const auto& c:data.state.columns)
+            content_w=std::max(content_w,measure(columns_align_names[std::clamp(c.align,0,2)]));
+        if(content_w==0) content_w=measure(L"Center");
+        const int chev_r=std::clamp(row_h/5,3,6);
+        const double chev_t=std::max(1.0,chev_r/3.0);
+        const auto chev=modern_playlist::chevron_icon(chev_r,chev_t,true,RGB(0,0,0));
+        const int chev_slot=(chev?int(chev->width):(2*chev_r+2))+pad_x;
+        extra_pad=pad_x+chev_slot+spx(6); floor_px=spx(44);
+    } else if(col==col_tbl_weight) {
+        for(const auto& c:data.state.columns) {
+            const auto text=std::to_wstring(std::max(0,column_display_percent(c)/100))+L"%";
+            content_w=std::max(content_w,measure(text.c_str()));
+        }
+        if(content_w==0) content_w=measure(L"100%");
+        extra_pad=2*pad_x+spx(4); floor_px=spx(32);
+    } else if(col==col_tbl_width) {
+        for(const auto& c:data.state.columns) {
+            const auto text=std::to_wstring(std::max(0,column_display_width(c)))+L" px";
+            content_w=std::max(content_w,measure(text.c_str()));
+        }
+        if(content_w==0) content_w=measure(L"100 px");
+        extra_pad=2*pad_x+spx(4); floor_px=spx(36);
+    } else {
+        floor_px=spx(26);
+    }
+    if(old_font) SelectObject(dc,old_font);
+    if(dc) ReleaseDC(list,dc);
+    const int target_w=modern_playlist::compute_columns_table_autofit_width(col,content_w,checkbox_w,extra_pad,floor_px);
+    ListView_SetColumnWidth(list,col,target_w);
+    sync_columns_header_tooltips(list,data.columns_header_tip_,data.columns_list_header_);
+    data.columns_table_widths_dirty_=true;
+    save_columns_table_widths(list);
+}
 LRESULT CALLBACK columns_header_proc(HWND wnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR ref) {
     if(msg==WM_NCDESTROY) { RemoveWindowSubclass(wnd,columns_header_proc,id); return DefSubclassProc(wnd,msg,wp,lp); }
     auto* data=reinterpret_cast<panel_settings_data*>(ref);
@@ -1358,13 +1450,28 @@ LRESULT CALLBACK columns_list_proc(HWND wnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PT
     if(msg==WM_NOTIFY && data && page) {
         auto* hdr=reinterpret_cast<NMHDR*>(lp);
         if(data->columns_list_header_ && hdr->hwndFrom==data->columns_list_header_) {
+            if(hdr->code==HDN_DIVIDERDBLCLICKW || hdr->code==HDN_DIVIDERDBLCLICKA) {
+                if(data->columns_inline_edit_ || data->columns_inline_combo_)
+                    commit_inline_column_editor(page,*data,false,false);
+                const int col=reinterpret_cast<const NMHEADERW*>(lp)->iItem;
+                autofit_columns_table_column(wnd,*data,col);
+                return 0;
+            }
             if(hdr->code==HDN_BEGINTRACKW || hdr->code==HDN_BEGINTRACKA || hdr->code==HDN_TRACKW || hdr->code==HDN_TRACKA) {
                 if(data->columns_inline_edit_ || data->columns_inline_combo_)
                     commit_inline_column_editor(page,*data,false,false);
             }
             const LRESULT r=DefSubclassProc(wnd,msg,wp,lp);
-            if(hdr->code==HDN_ENDTRACKW || hdr->code==HDN_ENDTRACKA || hdr->code==HDN_ITEMCHANGEDW ||
-               hdr->code==HDN_ITEMCHANGEDA || hdr->code==HDN_TRACKW || hdr->code==HDN_TRACKA) {
+            if(hdr->code==HDN_ENDTRACKW || hdr->code==HDN_ENDTRACKA) {
+                sync_columns_header_tooltips(wnd,data->columns_header_tip_,data->columns_list_header_);
+                data->columns_table_widths_dirty_=true;
+                const auto* nmh=reinterpret_cast<const NMHEADERW*>(lp);
+                const int tracked_w=(nmh->pitem && (nmh->pitem->mask&HDI_WIDTH) && nmh->pitem->cxy>0)?nmh->pitem->cxy:-1;
+                save_columns_table_widths(wnd,nmh->iItem,tracked_w);
+            } else if(hdr->code==HDN_ITEMCHANGEDW || hdr->code==HDN_ITEMCHANGEDA) {
+                sync_columns_header_tooltips(wnd,data->columns_header_tip_,data->columns_list_header_);
+                if(data->columns_table_widths_dirty_) save_columns_table_widths(wnd);
+            } else if(hdr->code==HDN_TRACKW || hdr->code==HDN_TRACKA) {
                 sync_columns_header_tooltips(wnd,data->columns_header_tip_,data->columns_list_header_);
             }
             return r;
@@ -1432,7 +1539,9 @@ void init_columns_listview(HWND page,panel_settings_data& data) {
     RECT client{}; GetClientRect(list,&client);
     const int scroll_w=GetSystemMetrics(SM_CXVSCROLL);
     const int avail=std::max(0,int(client.right-client.left)-scroll_w-2);
-    const auto widths=modern_playlist::compute_columns_table_widths(avail,content_widths,header_widths);
+    std::array<int,modern_playlist::columns_table_count> widths{};
+    if(!load_columns_table_widths(dpi,widths))
+        widths=modern_playlist::compute_columns_table_widths(avail,content_widths,header_widths);
     for(int i=0;i<modern_playlist::columns_table_count;++i) {
         LVCOLUMNW col{}; col.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_FMT|LVCF_SUBITEM;
         col.pszText=const_cast<wchar_t*>(columns_table_defs[i].label);
@@ -1611,6 +1720,8 @@ INT_PTR CALLBACK columns_settings_dialog(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) 
         return TRUE;
     }
     if(msg==WM_DESTROY && data) {
+        if(data->columns_table_widths_dirty_)
+            save_columns_table_widths(GetDlgItem(wnd,IDC_SETTINGS_LIST));
         destroy_inline_column_editors(*data);
         flush_inline_column_trash(*data);
         data->columns_list_header_=nullptr;
@@ -2632,6 +2743,8 @@ private:
     RECT search_row_rect_{}, search_edit_face_{}, search_count_rect_{};
     int search_selector_sep_x_=-1;
     std::wstring search_match_count_text_;
+    std::wstring search_inline_notice_;
+    std::wstring viewport_notice_;
     bool search_status_is_error_=false;
     std::optional<size_t> library_search_match_count_;
     bool tabs_join_header_=false; // Top manager directly above the column header.
@@ -2952,7 +3065,7 @@ private:
         for(auto& job:cover_jobs_) if(job.valid()) job.wait();
         cover_jobs_.clear();
         if(wallpaper_job_.valid()) wallpaper_job_.wait();
-        if(hwnd_) { KillTimer(hwnd_,4); KillTimer(hwnd_,wallpaper_timer); KillTimer(hwnd_,parent_timer); KillTimer(hwnd_,5); KillTimer(hwnd_,incremental_timer); KillTimer(hwnd_,header_divider_timer); KillTimer(hwnd_,zoom_indicator_timer); KillTimer(hwnd_,status_notice_timer); }
+        if(hwnd_) { KillTimer(hwnd_,4); KillTimer(hwnd_,wallpaper_timer); KillTimer(hwnd_,parent_timer); KillTimer(hwnd_,5); KillTimer(hwnd_,incremental_timer); KillTimer(hwnd_,header_divider_timer); KillTimer(hwnd_,zoom_indicator_timer); KillTimer(hwnd_,status_notice_timer); KillTimer(hwnd_,paste_notice_timer); }
         queue_windows.erase(std::remove(queue_windows.begin(),queue_windows.end(),hwnd_),queue_windows.end());
         active_panels.erase(std::remove(active_panels.begin(),active_panels.end(),this),active_panels.end());
         if (hwnd_) KillTimer(hwnd_,state_timer);
@@ -4365,12 +4478,12 @@ private:
             tab_list_anchor_.left,tab_list_anchor_.top,tab_list_anchor_.right,tab_list_anchor_.bottom,
             work.left,work.top,work.right,work.bottom,m.width,desired_h,manager_bottom_);
         tab_list_scroll_y_=modern_playlist::overflow_popup_clamp_scroll(m,tab_list_scroll_y_);
-        SetWindowPos(tab_list_popup_,HWND_TOPMOST,pos.x,pos.y,pos.width,pos.height,
-            show?SWP_SHOWWINDOW:SWP_NOACTIVATE);
+        SetWindowPos(tab_list_popup_,HWND_TOPMOST,pos.x,pos.y,pos.width,pos.height,SWP_NOACTIVATE);
         const auto& pal=current_palette();
         const COLORREF base=search_popup_color();
         tab_list_dwm_rounded_=apply_popup_rounded_corners(tab_list_popup_,core_.rounded_corners,
             blend(base,pal.text,40),search_corner_radius());
+        if(show) SetWindowPos(tab_list_popup_,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);
         InvalidateRect(tab_list_popup_,nullptr,FALSE);
     }
     void activate_tab_list_item(size_t item_index) {
@@ -4799,7 +4912,6 @@ private:
         tab_list_drag_moved_=false;
         WNDCLASSW wc{}; wc.hInstance=core_api::get_my_instance(); wc.lpfnWndProc=tab_list_popup_proc;
         wc.lpszClassName=L"foo_modernplaylist.tab_list_popup"; wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
-        wc.style=CS_DROPSHADOW;
         RegisterClassW(&wc);
         HWND owner=GetAncestor(hwnd_,GA_ROOT);
         if(!owner) owner=hwnd_;
@@ -5027,19 +5139,21 @@ private:
             ? std::min(control_y+control_height-search_top,base_line+scale(4))
             : base_line;
         search_count_rect_={};
+        const std::wstring& search_status_text=active_search_status_text();
+        const bool search_status_clamped=active_search_status_clamped();
         const int count_right_pad=has_selectors?scale(4):(core_.rounded_corners?scale(10):scale(8));
-        if(search_visible && !search_match_count_text_.empty() && edit_area_w>action_width) {
+        if(search_visible && !search_status_text.empty() && edit_area_w>action_width) {
             int count_text_w=0;
             if(HDC dc=GetDC(hwnd_)) {
                 const auto old=SelectObject(dc,default_font_);
                 SIZE sz{};
-                GetTextExtentPoint32W(dc,search_match_count_text_.c_str(),int(search_match_count_text_.size()),&sz);
+                GetTextExtentPoint32W(dc,search_status_text.c_str(),int(search_status_text.size()),&sz);
                 count_text_w=int(sz.cx);
                 SelectObject(dc,old); ReleaseDC(hwnd_,dc);
             }
             const int count_overhead=scale(10)+std::max(1,scale(1))+count_right_pad;
             const int max_status_w=std::max(0,edit_area_w-action_width-scale(60));
-            const int count_w=search_status_is_error_
+            const int count_w=search_status_clamped
                 ? std::min(count_text_w+count_overhead,max_status_w)
                 : count_text_w+count_overhead;
             if(count_w>scale(24) && edit_area_w-action_width-count_w>=scale(60))
@@ -5066,6 +5180,49 @@ private:
         position_rename(); // Follows the strip's size, scrolling and visibility.
         fit_columns(); InvalidateRect(hwnd_,nullptr,FALSE);
         apply_pending_reveal(); // A track revealed while the list had no height.
+    }
+    const std::wstring& active_search_status_text() const noexcept {
+        return !search_inline_notice_.empty()?search_inline_notice_:search_match_count_text_;
+    }
+    bool active_search_status_clamped() const noexcept {
+        return !search_inline_notice_.empty() || search_status_is_error_;
+    }
+    void clear_paste_notice(bool relayout=true) {
+        if(hwnd_) KillTimer(hwnd_,paste_notice_timer);
+        const bool had_inline=!search_inline_notice_.empty();
+        const bool had_viewport=!viewport_notice_.empty();
+        search_inline_notice_.clear();
+        viewport_notice_.clear();
+        if(had_viewport) update_search_visuals();
+        if(had_inline && relayout) layout();
+    }
+    void show_paste_notice(const std::wstring& text) {
+        if(destroying_ || !hwnd_) return;
+        KillTimer(hwnd_,paste_notice_timer);
+        notice(L"");
+        if(search_settings_.visible && !IsRectEmpty(&search_edit_face_)) {
+            const bool had_viewport=!viewport_notice_.empty();
+            viewport_notice_.clear();
+            search_inline_notice_=text;
+            SetTimer(hwnd_,paste_notice_timer,paste_notice_ms,nullptr);
+            if(had_viewport) update_search_visuals();
+            layout();
+        } else if(show_status_ && status_) {
+            const bool had_inline=!search_inline_notice_.empty();
+            const bool had_viewport=!viewport_notice_.empty();
+            search_inline_notice_.clear();
+            viewport_notice_.clear();
+            if(had_viewport) update_search_visuals();
+            if(had_inline) layout();
+            show_status_notice(text,false,paste_notice_ms);
+        } else {
+            const bool had_inline=!search_inline_notice_.empty();
+            search_inline_notice_.clear();
+            viewport_notice_=text;
+            SetTimer(hwnd_,paste_notice_timer,paste_notice_ms,nullptr);
+            update_search_visuals();
+            if(had_inline) layout();
+        }
     }
     void notice(const std::wstring& text) {
         if (notice_text_==text) return;
@@ -5318,7 +5475,8 @@ private:
             } else {
                 paint_search_face(dc,hwnd_,search_edit_face_);
             }
-            if(!IsRectEmpty(&search_count_rect_) && !search_match_count_text_.empty()) {
+            const std::wstring& search_status_text=active_search_status_text();
+            if(!IsRectEmpty(&search_count_rect_) && !search_status_text.empty()) {
                 const int sep_x=search_count_rect_.left+scale(4);
                 const int sep_w=std::max(1,scale(1));
                 const int h=int(search_count_rect_.bottom-search_count_rect_.top);
@@ -5335,7 +5493,7 @@ private:
                 const int right_pad=search_selector_sep_x_>=0?scale(4):(core_.rounded_corners?scale(10):scale(8));
                 RECT text_r{sep_x+sep_w+scale(6),search_count_rect_.top,search_count_rect_.right-right_pad,search_count_rect_.bottom};
                 if(text_r.right>text_r.left)
-                    DrawTextW(dc,search_match_count_text_.c_str(),int(search_match_count_text_.size()),&text_r,DT_RIGHT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
+                    DrawTextW(dc,search_status_text.c_str(),int(search_status_text.size()),&text_r,DT_RIGHT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
                 RestoreDC(dc,saved_txt);
             }
             if(search_selector_sep_x_>=0) {
@@ -5394,12 +5552,10 @@ private:
                 else
                     fill(dc,rect,search_pill_color());
             } else {
-                const int cap_w=std::max(int(rect.right-rect.left),int(std::ceil(rad))*2+scale(8));
-                const RECT cap_rect{rect.right-cap_w,rect.top,rect.right,rect.bottom};
                 if(artwork_.region==0 && background_surface()!=nullptr)
-                    modern_playlist::fill_rounded_rect_gdi(dc,cap_rect,rad,pal.text,16);
+                    modern_playlist::fill_rounded_rect_gdi(dc,rect,rad,pal.text,16,false,0,255,false,true);
                 else
-                    modern_playlist::fill_rounded_rect_gdi(dc,cap_rect,rad,search_pill_color(),255);
+                    modern_playlist::fill_rounded_rect_gdi(dc,rect,rad,search_pill_color(),255,false,0,255,false,true);
             }
             if(active_state) {
                 const int inset=std::max(2,scale(2));
@@ -6005,6 +6161,7 @@ private:
         const bool switched = next != active_;
         if(switched) remember_list_position(); // The rows still show the previous playlist.
         if(switched) hide_status_notice();
+        if(switched) clear_paste_notice(false);
         active_ = next;
         if(switched) {
             cancel_header_drag();
@@ -6847,12 +7004,10 @@ private:
         const bool pressed=(draw.itemState&ODS_SELECTED)!=0 || search_history_open_;
         if(core_.rounded_corners) {
             const double rad=search_box_corner_radius(int(r.bottom-r.top));
-            const int cap_w=std::max(int(r.right-r.left),int(std::ceil(rad))*2+scale(8));
-            const RECT full_pill{r.left,r.top,r.left+cap_w,r.bottom};
             if(artwork_.region==0 && background_surface()!=nullptr)
-                modern_playlist::fill_rounded_rect_gdi(draw.hDC,full_pill,rad,pal.text,16);
+                modern_playlist::fill_rounded_rect_gdi(draw.hDC,r,rad,pal.text,16,false,0,255,true,false);
             else
-                modern_playlist::fill_rounded_rect_gdi(draw.hDC,full_pill,rad,search_pill_color(),255);
+                modern_playlist::fill_rounded_rect_gdi(draw.hDC,r,rad,search_pill_color(),255,false,0,255,true,false);
             if(search_action_hovered_ || pressed) {
                 const int inset=std::max(2,scale(2));
                 RECT hp{r.left+inset,r.top+inset,r.right-inset,r.bottom-inset};
@@ -6892,7 +7047,7 @@ private:
         update_search_action();
         modern_playlist::viewport_search state;
         state.terms=highlight_terms_; // Typing locates tracks; only the search box highlights cells.
-        state.overlay=incremental_.text; state.found=found; state.color=search_settings_.color; state.field=search_settings_.field;
+        state.overlay=incremental_.text; state.notice=viewport_notice_; state.found=found; state.color=search_settings_.color; state.field=search_settings_.field;
         modern_playlist::set_playlist_search(list_,state);
     }
     void clear_incremental() {
@@ -7092,6 +7247,7 @@ private:
     void toggle_search() {
         search_settings_.visible=!search_settings_.visible;
         if(!search_settings_.visible) {
+            clear_paste_notice(false);
             SendMessageW(search_field_,CB_SHOWDROPDOWN,FALSE,0);
             SendMessageW(search_scope_,CB_SHOWDROPDOWN,FALSE,0);
             hide_grouping_tooltip();
@@ -7155,6 +7311,7 @@ private:
     }
     void apply_search(bool record_immediately=false) {
         if(destroying_) return;
+        clear_paste_notice(false);
         clear_incremental(); search_reveal_=pfc::infinite_size; applied_query_=window_text(search_);
         if(search_settings_.scope) {
             // Empty library queries do not copy the entire library or erase the last results.
@@ -7225,7 +7382,7 @@ private:
         return sorted;
     }
     void append_search_menu(HMENU menu) {
-        AppendMenuW(menu,MF_STRING|(search_settings_.visible?MF_CHECKED:0),500,L"Show search row");
+        AppendMenuW(menu,MF_STRING|(search_settings_.visible?MF_CHECKED:0),500,L"Show search row\tF3");
         AppendMenuW(menu,MF_STRING|(core_.search_mode?MF_CHECKED:0),501,L"Search mode");
     }
     bool search_command(int command) {
@@ -7248,13 +7405,23 @@ private:
         if(destroying_ || !hwnd_ || (message->message!=WM_KEYDOWN && message->message!=WM_SYSKEYDOWN)) return false;
         const HWND source=message->hwnd;
         if(!source || (source!=hwnd_ && !IsChild(hwnd_,source) && source!=search_field_list_ && source!=search_scope_list_)) return false;
-        if(message->message!=WM_KEYDOWN || message->wParam!='F' ||
-            !(GetKeyState(VK_CONTROL)&0x8000) || (GetKeyState(VK_SHIFT)&0x8000) || (GetKeyState(VK_MENU)&0x8000))
+        const bool ctrl_down=(GetKeyState(VK_CONTROL)&0x8000)!=0;
+        const bool shift_down=(GetKeyState(VK_SHIFT)&0x8000)!=0;
+        const bool alt_down=(GetKeyState(VK_MENU)&0x8000)!=0;
+        const bool is_ctrl_f=message->message==WM_KEYDOWN && message->wParam=='F' && ctrl_down && !shift_down && !alt_down;
+        const bool is_f3=message->message==WM_KEYDOWN && message->wParam==VK_F3 && !ctrl_down && !shift_down && !alt_down;
+        if(!is_ctrl_f && !is_f3)
             return !callback_.is_valid() && columns_ui_key(*message);
-        if(is_layout_editing()) return false;
+        if(is_layout_editing() || (is_f3 && source==search_ && search_ime_composing_)) return false;
         // Do not interrupt captured track/column/tab/scrollbar gestures.
         const auto captured=GetCapture();
         if(header_ghost_ || dragging_tracks_ || drag_tab_>=0 || (captured && (captured==list_ || captured==header_ || captured==tabs_ || captured==scrollbar_))) return true;
+        if(is_f3) {
+            if(!(message->lParam&(LPARAM(1)<<30))) {
+                try { toggle_search(); update_search_visuals(); } catch(const std::exception& error) { console::error(error.what()); }
+            }
+            return true;
+        }
         try { focus_search(); } catch(const std::exception& error) { console::error(error.what()); }
         return true;
     }
@@ -7277,7 +7444,7 @@ private:
         const auto captured=GetCapture();
         if(header_ghost_ || dragging_tracks_ || drag_tab_>=0 || (captured && (captured==list_ || captured==header_ || captured==tabs_ || captured==scrollbar_))) return false;
         if(message.message==WM_KEYDOWN && control && !shift && !alt && (message.wParam=='T' || message.wParam=='N')) return false;
-        if(message.message==WM_KEYDOWN && !control && !shift && !alt && (message.wParam==VK_F2 || message.wParam==VK_F5)) return false;
+        if(message.message==WM_KEYDOWN && !control && !shift && !alt && (message.wParam==VK_F2 || message.wParam==VK_F3 || message.wParam==VK_F5)) return false;
         return keyboard_shortcut_manager_v2::get()->pretranslate_message(&message,GetAncestor(hwnd_,GA_ROOT));
     }
     void focus_search() {
@@ -7289,6 +7456,7 @@ private:
     }
     void clear_search() {
         if (destroying_ || !search_) return;
+        clear_paste_notice(false);
         KillTimer(hwnd_, search_timer);
         cancel_search_history();
         rebuilding_=true; SetWindowTextW(search_, L""); rebuilding_=false;
@@ -7348,8 +7516,9 @@ private:
         if (FAILED(OleGetClipboard(object.receive_ptr()))) return;
         metadb_handle_list incoming;
         if (FAILED(ole_interaction::get()->parse_dataobject_immediate(object,incoming))) {
-            notice(L"Paste tracks copied from foobar2000. Use Add files for other files."); return;
+            show_paste_notice(L"Paste tracks copied from foobar2000. Use Add files for other files."); return;
         }
+        clear_paste_notice();
         auto pm = playlist_manager::get(); pm->playlist_undo_backup(active_);
         pm->playlist_insert_items(active_,pfc::infinite_size,incoming,bit_array_true());
     }
@@ -8017,12 +8186,12 @@ private:
         const bool sortable=pm->get_playlist_count()>(modern_playlist::library_pinned(0)?2U:1U);
         EnableWindow(sort_az_,sortable); EnableWindow(sort_za_,sortable);
     }
-    void show_status_notice(std::wstring text,bool lock_icon=false) {
+    void show_status_notice(std::wstring text,bool lock_icon=false,unsigned duration_ms=status_notice_ms) {
         if(destroying_ || !hwnd_) return;
         divider_lock_notice_active_=false;
         KillTimer(hwnd_,zoom_indicator_timer); zoom_shown_=false;
         status_notice_=std::move(text); status_notice_lock_=lock_icon;
-        SetTimer(hwnd_,status_notice_timer,status_notice_ms,nullptr);
+        SetTimer(hwnd_,status_notice_timer,duration_ms,nullptr);
         if(status_) InvalidateRect(status_,nullptr,FALSE);
     }
     void set_divider_lock_notice(bool active) {
@@ -8945,6 +9114,10 @@ private:
                 const bool control=(GetKeyState(VK_CONTROL)&0x8000)!=0;
                 const bool ctrl=control && !shift && !alt;
                 if(plain_tab) { if(!(lp&(LPARAM(1)<<30))) self->toggle_tabs(); return 0; }
+                if(!control && !shift && !alt && wp==VK_F3 && !(wnd==self->search_ && self->search_ime_composing_)) {
+                    if(!(lp&(LPARAM(1)<<30))) { self->toggle_search(); self->update_search_visuals(); }
+                    return 0;
+                }
                 if(!control && !shift && !alt && wp==VK_F5) { self->refresh_artwork(false,true,true); return 0; }
                 if(!control && !shift && !alt && wp==VK_F2 && wnd!=self->search_ && wnd!=self->search_field_ && wnd!=self->search_scope_ &&
                     wnd!=self->ungrouped_view_ && wnd!=self->grouped_view_ && wnd!=self->sort_tracks_) {
@@ -9537,6 +9710,7 @@ private:
             }
             if (LOWORD(wp)==11 && HIWORD(wp)==EN_CHANGE && !rebuilding_) {
                 if(search_ime_composing_) return 0;
+                clear_paste_notice();
                 update_search_action();
                 int len = GetWindowTextLengthW(search_);
                 if (len <= 1) {
@@ -9563,6 +9737,7 @@ private:
         } if(wp==header_divider_timer) { update_header_dividers(true); return 0;
         } if(wp==zoom_indicator_timer) { hide_zoom_indicator(); return 0;
         } if(wp==status_notice_timer) { hide_status_notice(); return 0;
+        } if(wp==paste_notice_timer) { clear_paste_notice(); return 0;
         } if(wp==4) { finish_cover(); return 0; } if(wp==wallpaper_timer) { finish_wallpaper(); return 0; } if(wp==parent_timer) { check_parent_background(); return 0; } if (wp==state_timer) { KillTimer(hwnd_,state_timer); update_state_deferred(); return 0; } if (wp==search_timer) { KillTimer(hwnd_,search_timer); apply_search(); return 0; } if (wp==search_history_timer) { KillTimer(hwnd_,search_history_timer); if(!destroying_ && !pending_history_query_.empty() && pending_history_query_==applied_query_) record_applied_search_history(pending_history_query_); pending_history_query_.clear(); } return 0;
         case fit_columns_message: fit_columns(); return 0;
         case header_order_message: save_playlist_columns(); fit_columns(); return 0;

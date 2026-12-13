@@ -1027,10 +1027,7 @@ class viewport {
             const RECT down{r.left,r.bottom-overlay_sb_model_.arrow,r.right,r.bottom};
             const int radius=std::max(2,std::min(overlay_sb_metrics_.expanded_width/4,overlay_sb_model_.arrow/4));
             const double stroke=scrollbar_glyph_weight(overlay_sb_metrics_.expanded_width,style_.thick_icon_strokes);
-            const COLORREF pressed_bg=mix(track_bg,style_.selection,130);
-            const COLORREF pressed_ink=299*GetRValue(pressed_bg)+587*GetGValue(pressed_bg)+114*GetBValue(pressed_bg)>=128000
-                ? RGB(0,0,0) : RGB(255,255,255);
-            ensure_overlay_sb_arrows(radius,stroke,style_.text,pressed_ink);
+            ensure_overlay_sb_arrows(radius,stroke,style_.text,style_.text);
             for(int dir=0;dir<2;++dir) {
                 const scrollbar_part part=dir==0?scrollbar_part::up:scrollbar_part::down;
                 const RECT& box=dir==0?up:down;
@@ -1038,8 +1035,8 @@ class viewport {
                 const bool hot=!suspended_ && overlay_sb_hover_==part;
                 if(pressed || hot) {
                     const float box_r=std::min(float(box.right-box.left),float(box.bottom-box.top))/2.0f;
-                    fill_rounded(dc,box,box_r,pressed?style_.selection:style_.text,
-                        unsigned(std::lround(ease*(pressed?140.0:45.0))));
+                    fill_rounded(dc,box,box_r,style_.text,
+                        unsigned(std::lround(ease*(pressed?85.0:45.0))));
                 }
                 const auto& glyph=overlay_sb_arrows_[size_t((pressed?2:0)+dir)];
                 if(glyph) {
@@ -1055,10 +1052,9 @@ class viewport {
         if(thumb.right>thumb.left && thumb.bottom>thumb.top) {
             const bool pressed=overlay_sb_model_.pressed==scrollbar_part::thumb;
             const bool hot=!suspended_ && overlay_sb_hover_==scrollbar_part::thumb;
-            const COLORREF thumb_color=pressed?style_.selection:style_.text;
-            const unsigned thumb_alpha=suspended_?45U:pressed?205U:hot?155U:unsigned(std::lround(95.0+15.0*ease));
+            const unsigned thumb_alpha=overlay_scrollbar_thumb_alpha(suspended_,pressed,hot,ease);
             const float thumb_r=std::min(float(thumb.right-thumb.left),float(thumb.bottom-thumb.top))/2.0f;
-            fill_rounded(dc,thumb,thumb_r,thumb_color,thumb_alpha);
+            fill_rounded(dc,thumb,thumb_r,style_.text,thumb_alpha);
         }
     }
     int page() const { const auto r = body(); return std::max(0L, r.bottom - r.top); }
@@ -1943,23 +1939,38 @@ class viewport {
         }
     }
     void draw_search_overlay(HDC dc) {
-        if(search_.overlay.empty()) return;
+        const bool is_typing=!search_.overlay.empty();
+        if(!is_typing && search_.notice.empty()) return;
         const auto bounds=body(); const int pad=search_banner_pad(), height=search_banner_height();
         RECT rect{bounds.left+pad,(bounds.top+bounds.bottom-height)/2,bounds.right-pad,(bounds.top+bounds.bottom+height)/2};
         if(rect.right<=rect.left || height<=0) return;
-        const std::wstring label=search_.overlay+(search_.found?L"":L" — No match");
+        const std::wstring label=is_typing?(search_.overlay+(search_.found?L"":L" — No match")):search_.notice;
         const auto bg=mix(style_.row,style_.text,25);
-        LOGFONTW lf{}; GetObjectW(font_,sizeof(lf),&lf); lf.lfHeight=-std::max(20L,std::abs(lf.lfHeight)*2); lf.lfWeight=FW_SEMIBOLD;
+        LOGFONTW lf{}; GetObjectW(font_,sizeof(lf),&lf);
+        if(is_typing) {
+            lf.lfHeight=-std::max(20L,std::abs(lf.lfHeight)*2); lf.lfWeight=FW_SEMIBOLD;
+        } else {
+            lf.lfHeight=-std::max(13L,std::abs(lf.lfHeight)*5/4); lf.lfWeight=FW_NORMAL;
+        }
         if(dc) {
-            SetDCBrushColor(dc,bg); FillRect(dc,&rect,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+            if(!is_typing && style_.rounded_corners) {
+                fill_rounded(dc,rect,float(std::max(4,style_.padding)),bg,240);
+            } else {
+                SetDCBrushColor(dc,bg); FillRect(dc,&rect,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+            }
             HFONT large=CreateFontIndirectW(&lf); auto old=SelectObject(dc,large?large:font_);
             SetTextColor(dc,style_.text); InflateRect(&rect,-pad,0);
             DrawTextW(dc,label.c_str(),int(label.size()),&rect,DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
             SelectObject(dc,old); if(large) DeleteObject(large);
         } else {
-            brush_->SetColor(color(bg)); target_->FillRectangle(D2D1::RectF(float(rect.left),float(rect.top),float(rect.right),float(rect.bottom)),brush_.Get());
+            if(!is_typing && style_.rounded_corners) {
+                fill_rounded(nullptr,rect,float(std::max(4,style_.padding)),bg,240);
+            } else {
+                brush_->SetColor(color(bg)); target_->FillRectangle(D2D1::RectF(float(rect.left),float(rect.top),float(rect.right),float(rect.bottom)),brush_.Get());
+            }
             ComPtr<IDWriteTextFormat> format;
-            if(SUCCEEDED(text_factory_->CreateTextFormat(lf.lfFaceName[0]?lf.lfFaceName:L"Segoe UI",nullptr,DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            if(SUCCEEDED(text_factory_->CreateTextFormat(lf.lfFaceName[0]?lf.lfFaceName:L"Segoe UI",nullptr,
+                is_typing?DWRITE_FONT_WEIGHT_SEMI_BOLD:DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,float(-lf.lfHeight),L"",&format))) {
                 format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 ComPtr<IDWriteTextLayout> layout;
