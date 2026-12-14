@@ -5132,7 +5132,7 @@ private:
         // A single-line edit draws its text at its top, so anchor the top at
         // the centered single-line position; RichEdit extends downward only for
         // inline IME composition underlines without shifting the text upward.
-        const int action_width=std::min(control_height+(core_.rounded_corners?scale(3):0)+(compact_search?scale(12):0),edit_area_w);
+        const int action_width=std::min(control_height+(core_.rounded_corners?scale(3):0)+(compact_search?scale(core_.rounded_corners?18:12):0),edit_area_w);
         const int base_line=std::min(search_line_pixels_,control_height);
         const int search_top=control_y+(control_height-base_line)/2;
         const int search_h=search_is_richedit_
@@ -7020,8 +7020,9 @@ private:
         }
         const bool show_chevron=search_settings_.compact_search_bar && int(r.right-r.left)>scale(20);
         const int chev_w=show_chevron?scale(12):0;
+        const int compact_right_pad=(show_chevron && core_.rounded_corners)?scale(6):0;
         const int left_pad=core_.rounded_corners?scale(2):0;
-        const RECT icon_rect{r.left+left_pad,r.top,r.right-chev_w,r.bottom};
+        const RECT icon_rect{r.left+left_pad,r.top,r.right-chev_w-compact_right_pad,r.bottom};
         const COLORREF ink=icon_color(search_edit_bg_color());
         const int size=std::min({scale(16),int(icon_rect.right-icon_rect.left)-2*scale(4),int(icon_rect.bottom-icon_rect.top)-2*scale(4)});
         if(size>0) {
@@ -7033,7 +7034,7 @@ private:
         }
         if(show_chevron) {
             const int chev_r=std::max(2,scale(3));
-            const int cx=r.right-chev_w/2-scale(1), cy=(r.top+r.bottom)/2;
+            const int cx=r.right-compact_right_pad-chev_w/2-scale(1), cy=(r.top+r.bottom)/2;
             modern_playlist::draw_smooth_chevron(draw.hDC,cx,cy,chev_r,control_icon_weight(),true,ink);
         }
         if((draw.itemState&ODS_FOCUS) && !(draw.itemState&ODS_NOFOCUSRECT)) {
@@ -9663,7 +9664,7 @@ private:
                 const bool has_text=GetWindowTextLengthW(search_)>0;
                 if(search_settings_.compact_search_bar) {
                     RECT rc{}; GetClientRect(search_action_,&rc);
-                    const int split=int(rc.right)-scale(12);
+                    const int split=int(rc.right)-scale(core_.rounded_corners?18:12);
                     const bool on_chevron=!has_text || (search_action_click_x_>=split && split>0);
                     search_action_click_x_=-1;
                     if(on_chevron) show_compact_search_menu();
